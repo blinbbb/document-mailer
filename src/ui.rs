@@ -212,6 +212,9 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GenerationMode { Preview, DocumentsOnly, PrepareMail }
+
 struct Generated {
     folder: PathBuf,
     preview: Option<(PathBuf, PathBuf)>,
@@ -400,7 +403,7 @@ impl Mailer {
         self.draft.recipients.retain(|index| *index < column_count);
         self.draft.fields.retain(|_, index| *index < column_count);
         self.project_path = Some(file);
-        self.tab = if self.mail.profile_confirmed(&self.draft) { Tab::Data } else { Tab::Profile };
+        self.tab = Tab::Data;
         Ok(())
     }
 
@@ -426,6 +429,9 @@ impl Mailer {
                 ui.strong(&self.draft.profile_label);
                 if theme::primary(ui, true, "Далее · Таблица получателей").clicked() { self.tab = Tab::Data; }
             });
+        }
+        if !self.mail.profile_confirmed(&self.draft) && ui.button("Продолжить без почты · Таблица").clicked() {
+            self.tab = Tab::Data;
         }
         if let Some(result) = self.mail.profile_ui(ui, &mut self.draft) { self.report_message(result); }
     }
@@ -572,6 +578,8 @@ impl Mailer {
                             ui.is_enabled(), book.row == index, format!("Строка {}", index + 1)));
                         response.id
                     }).inner;
+                    // CSV rows can be shorter than the common column count. Keep empty cells editable.
+                    book.cells[index].resize(headers.len(), String::new());
                     for (column, value) in book.cells[index].iter_mut().enumerate() {
                         let address = office::address(index, column);
                         let response = ui.add(egui::TextEdit::singleline(value).id_salt((index, column))
@@ -764,11 +772,7 @@ impl Mailer {
 
     fn output(&mut self, ui: &mut egui::Ui) {
         theme::page(ui, "Подготовка документов", "Проверьте подстановку и сохраните пакет DOCX и PDF");
-        if !self.mail.profile_confirmed(&self.draft) {
-            if theme::empty(ui, "Сначала войдите в почтовый профиль", "Выберите сохранённый профиль или настройте почту.",
-                |ui| theme::primary(ui, true, "К почтовому профилю").clicked()) { self.tab = Tab::Profile; }
-            return;
-        }
+        let mail_ready = self.mail.profile_confirmed(&self.draft);
         let Some(book) = &self.book else {
             if theme::empty(ui, "Для подготовки нужен XLSX", "Загрузите данные, чтобы сформировать документы.",
                 |ui| theme::primary(ui, true, "К таблице").clicked()) { self.tab = Tab::Data; }
@@ -819,23 +823,35 @@ impl Mailer {
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(ready && selected,
                 egui::Button::new("Предпросмотр файла")).clicked() {
-                selection = Some((Some(row), true));
+                selection = Some((Some(row), GenerationMode::Preview));
             }
-            if ui.add_enabled(ready && complete_draft && selected,
-                egui::Button::new(format!("Подготовить файл {}", row + 1))).clicked() {
-                selection = Some((Some(row), false));
+            if ui.add_enabled(ready && selected, egui::Button::new("Сохранить выбранный DOCX и PDF")).clicked() {
+                selection = Some((Some(row), GenerationMode::DocumentsOnly));
             }
-            if theme::primary(ui, ready && complete_draft && has_rows, "Подготовить все файлы").clicked() {
-                selection = Some((None, false));
+            if ui.add_enabled(ready && has_rows, egui::Button::new("Сохранить все DOCX и PDF без писем")).clicked() {
+                selection = Some((None, GenerationMode::DocumentsOnly));
+            }
+        });
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(ready && mail_ready && complete_draft && selected,
+                egui::Button::new(format!("Подготовить файл {} к отправке", row + 1))).clicked() {
+                selection = Some((Some(row), GenerationMode::PrepareMail));
+            }
+            if theme::primary(ui, ready && mail_ready && complete_draft && has_rows, "Подготовить все файлы к отправке").clicked() {
+                selection = Some((None, GenerationMode::PrepareMail));
             }
             if self.job.is_some() { ui.spinner(); }
         });
-        if !complete_draft {
+        if !mail_ready {
+            ui.label("Для очереди писем нужен почтовый профиль. Документы можно сохранить без него.");
+            if ui.link("К почтовому профилю").clicked() { self.tab = Tab::Profile; }
+        } else if !complete_draft {
             ui.label("Выберите столбцы с адресами и заполните тему письма выше.");
         }
         });
-        if let Some((selection, preview)) = selection {
-            let folder = if preview {
+        if let Some((selection, mode)) = selection {
+            let folder = if mode == GenerationMode::Preview {
                 Some(self.workspace.path().to_owned())
             } else {
                 let mut dialog = rfd::FileDialog::new().set_title("Выберите, где создать папку с документами");
@@ -845,7 +861,7 @@ impl Mailer {
                 dialog.pick_folder()
             };
             if let Some(folder) = folder {
-                let started = self.start(ui.ctx(), folder, selection, preview);
+                let started = self.start(ui.ctx(), folder, selection, mode);
                 self.report(started, "Готовлю документы…");
             }
         }
@@ -883,8 +899,13 @@ impl Mailer {
         }
     }
 
-    fn start(&mut self, ctx: &EguiContext, destination: PathBuf, selected: Option<usize>, preview: bool) -> Result<()> {
-        ensure!(self.mail.profile_confirmed(&self.draft), "Сначала войдите в почтовый профиль");
+    fn start(&mut self, ctx: &EguiContext, destination: PathBuf, selected: Option<usize>, mode: GenerationMode) -> Result<()> {
+        ensure!(self.job.is_none(), "Подготовка уже выполняется");
+        if mode == GenerationMode::PrepareMail {
+            ensure!(self.mail.profile_confirmed(&self.draft), "Сначала войдите в почтовый профиль");
+        }
+        let preview = mode == GenerationMode::Preview;
+        ensure!(!preview || selected.is_some(), "Выберите строку для предпросмотра");
         let book = self.book.as_ref().context("Откройте XLSX")?;
         let values = book.values(&self.office)?;
         let row_indices: Vec<_> = (book.header + 1..values.len())
@@ -892,7 +913,7 @@ impl Mailer {
             .filter(|index| values[*index].iter().any(|value| !value.trim().is_empty())).collect();
         ensure!(!row_indices.is_empty(), "Нет заполненных строк для обработки");
         let mut prepared = BTreeMap::new();
-        let delivery = if preview {
+        let delivery = if mode != GenerationMode::PrepareMail {
             None
         } else {
             for &index in &row_indices {
@@ -1379,6 +1400,22 @@ mod tests {
     }
 
     #[test]
+    fn documents_and_preview_do_not_require_a_mail_profile() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let delivery = mail::Delivery::open_at(directory.path().join("mail"))?;
+        let ctx = EguiContext::default();
+        let mut app = Mailer::with_mail(&ctx, mail_ui::Screen::with_delivery(delivery)?)?;
+        for mode in [GenerationMode::DocumentsOnly, GenerationMode::Preview] {
+            let message = app.start(&ctx, directory.path().to_owned(), Some(1), mode).unwrap_err().to_string();
+            assert!(message.contains("XLSX"), "{message}");
+        }
+        let message = app.start(&ctx, directory.path().to_owned(), Some(1), GenerationMode::PrepareMail).unwrap_err().to_string();
+        assert!(message.contains("почтовый профиль"), "{message}");
+        assert!(app.mail.delivery.runs()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn review_lists_files_from_multiple_batches_and_preserves_unrebuilt_edit() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let delivery = mail::Delivery::open_at(directory.path().join("mail"))?;
@@ -1397,7 +1434,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Mailer::with_mail(&ctx, mail_ui::Screen::with_delivery(delivery)?)?;
         assert!(app.tab == Tab::Profile);
-        assert!(app.start(&ctx, directory.path().to_owned(), None, false)
+        assert!(app.start(&ctx, directory.path().to_owned(), None, GenerationMode::PrepareMail)
             .unwrap_err().to_string().contains("почтовый профиль"));
         app.tab = Tab::Review;
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1040.0, 900.0));
