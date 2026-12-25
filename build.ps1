@@ -70,6 +70,11 @@ try {
     Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'licenses/WordCraft') -File |
         Copy-Item -Destination $wordLicenses -Force
 
+    $pdfLicenses = Join-Path $dist 'licenses/PdfPreview'
+    New-Item -ItemType Directory -Force -Path $pdfLicenses | Out-Null
+    Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'licenses/PdfPreview') -File |
+        Copy-Item -Destination $pdfLicenses -Force
+
     $zip = Join-Path $PSScriptRoot 'dist/DocumentMailer-win-x64.zip'
     Compress-Archive -LiteralPath $dist -DestinationPath $zip -Force
     Write-Output $zip

@@ -116,6 +116,7 @@ pub struct ReviewFile {
     pub pdf: PathBuf,
     pub detail: String,
     pub editing: bool,
+    pub state: String,
 }
 
 impl Delivery {
@@ -167,15 +168,18 @@ impl Delivery {
 
     pub fn entries(&self, run: &str) -> Result<Vec<Entry>> { entries(&self.root, run, false) }
 
-    pub fn review_files(&self) -> Result<Vec<ReviewFile>> {
+    pub fn review_files(&self) -> Result<Vec<ReviewFile>> { self.reviewable_files(false) }
+
+    pub fn reviewable_files(&self, include_ready: bool) -> Result<Vec<ReviewFile>> {
         let db = connect(&self.root)?;
         let mut query = db.prepare("SELECT j.id, r.label, j.row_number, r.folder, j.file, j.detail, j.state
             FROM jobs j JOIN runs r ON r.id=j.run_id
-            WHERE j.state IN ('review', 'editing') ORDER BY r.created DESC, r.id, j.row_number, j.id")?;
-        let files = query.query_map([], |row| Ok(ReviewFile {
+            WHERE j.state IN ('review', 'editing') OR (?1 AND j.state IN ('pending', 'failed'))
+            ORDER BY CASE WHEN j.state IN ('review','editing') THEN 0 ELSE 1 END, r.created DESC, r.id, j.row_number, j.id")?;
+        let files = query.query_map([include_ready], |row| Ok(ReviewFile {
             id: row.get(0)?, package: row.get(1)?, row: row.get::<_, u32>(2)? as usize,
             pdf: PathBuf::from(row.get::<_, String>(3)?).join(row.get::<_, String>(4)?),
-            detail: row.get(5)?, editing: row.get::<_, String>(6)? == "editing",
+            detail: row.get(5)?, editing: row.get::<_, String>(6)? == "editing", state: row.get(6)?,
         }))?;
         Ok(files.collect::<rusqlite::Result<_>>()?)
     }

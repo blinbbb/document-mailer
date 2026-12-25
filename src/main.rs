@@ -4,6 +4,8 @@ mod batch;
 mod mail;
 mod mail_ui;
 mod office;
+mod pdf_preview;
+mod doc_editor;
 mod project;
 mod theme;
 mod ui;

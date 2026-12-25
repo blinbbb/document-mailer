@@ -1,0 +1,45 @@
+name: Windows tests and portable build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+          rustc --version
+      - name: Install pinned GridCraft CLI
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'gridcraft.zip'
+          Invoke-WebRequest 'https://github.com/storytold/gridcraft/releases/download/v0.19.1/gridcraft-0.19.1-windows-x64-portable.zip' -OutFile $archive
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne '0b4bf8535f4904fac654326a360ff6d74ea6f4d184a8257c106388fafe74c9ac') { throw 'Unexpected GridCraft archive checksum' }
+          $expanded = Join-Path $env:RUNNER_TEMP 'gridcraft'
+          Expand-Archive $archive -DestinationPath $expanded
+          $src = Join-Path $expanded 'gridcraft-0.19.1-windows-x64-portable'
+          $dest = Join-Path $env:ProgramFiles 'ArtCraft/GridCraft'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item "$src/*" $dest -Force
+          & "$dest/gridcraft-cli.exe" --version
+          $dest | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Run Windows tests
+        shell: pwsh
+        run: cargo test --locked
+      - name: Build Windows portable archive
+        shell: pwsh
+        run: ./build.ps1 -ZipOnly
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: DocumentMailer-win-x64
+          path: dist/DocumentMailer-win-x64.zip
+          if-no-files-found: error
