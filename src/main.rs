@@ -10,6 +10,8 @@ mod project;
 mod theme;
 mod ui;
 mod vault;
+#[cfg(test)]
+mod ui_snapshot;
 
 fn main() -> eframe::Result<()> {
     let mut args = std::env::args_os().skip(1);

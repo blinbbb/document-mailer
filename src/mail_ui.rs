@@ -34,6 +34,8 @@ pub struct Screen {
     active: Option<String>,
     entries: Vec<Entry>,
     selected: Option<i64>,
+    queue_query: String,
+    queue_filter: String,
     test_address: String,
     retry_unknown: Option<i64>,
     choices: Option<Vec<(String, String)>>,
@@ -41,6 +43,7 @@ pub struct Screen {
     approval_selection: Option<Vec<i64>>,
     review_selected: Option<i64>,
     review_show_ready: bool,
+    review_query: String,
     pdf_preview: PdfPreview,
     editor: Option<(i64, String, std::path::PathBuf, DocEditor)>,
     worker: Option<(Arc<AtomicBool>, mpsc::Receiver<Result<String>>)>,
@@ -62,9 +65,9 @@ impl Screen {
             sender_address: String::new(), sender_name: String::new(), password: Zeroizing::default(),
             copy_sent: false, imap_host: String::new(), imap_port: 993, imap_folder: "Sent".into(),
             master: Zeroizing::default(), confirm_master: Zeroizing::default(), action: None,
-            runs, active, entries, selected, test_address: String::new(), retry_unknown: None, worker: None,
+            runs, active, entries, selected, queue_query: String::new(), queue_filter: String::new(), test_address: String::new(), retry_unknown: None, worker: None,
             choices: None, confirmed_profile: None, approval_selection: None,
-            review_selected: None, review_show_ready: false, pdf_preview: PdfPreview::default(), editor: None,
+            review_selected: None, review_show_ready: false, review_query: String::new(), pdf_preview: PdfPreview::default(), editor: None,
         })
     }
 
@@ -157,10 +160,8 @@ impl Screen {
             }
         });
         if !self.runs.is_empty() {
-            theme::card(ui, |ui| {
-                ui.label(egui::RichText::new("Очередь писем").size(21.0).strong());
-                if let Some(update) = self.queue(ui) { result = Some(update); }
-            });
+            ui.add_space(5.0);
+            if let Some(update) = self.queue(ui) { result = Some(update); }
         }
         let dialog = self.dialogs(ui, draft);
         let edited = self.editor_dialog(ui, &Office::discover());
@@ -315,90 +316,146 @@ impl Screen {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn preview_ready_for_snapshot(&self) -> bool { self.pdf_preview.ready_for_snapshot() }
+
     pub fn review_count(&self) -> usize {
         self.delivery.review_files().map(|files| files.len()).unwrap_or_else(|_|
             self.entries.iter().filter(|entry| matches!(entry.state.as_str(), "review" | "editing")).count())
     }
 
-    pub fn review_ui(&mut self, ui: &mut egui::Ui, office: &Office) -> Option<Result<String>> {
-        theme::page(ui, "Проверка вложений", "Выберите документ слева, проверьте фактический PDF справа. Исправления DOCX доступны здесь же.");
-        ui.checkbox(&mut self.review_show_ready, "Показывать также готовые к отправке и неотправленные вложения");
+    pub fn review_ui(&mut self, ui: &mut egui::Ui, office: &Office) -> (bool, Option<Result<String>>) {
+        let mut go_send = false;
+        let mut result = None;
+        let editable = self.worker.is_none();
+        let total = self.review_count();
+        // Header and list have their own bounded UI; the document uses all remaining pixels.
+        egui::TopBottomPanel::top("review_header").frame(egui::Frame::new().fill(theme::CANVAS)
+            .inner_margin(egui::Margin::symmetric(0, 7))).show_inside(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    ui.heading("Проверка вложений");
+                    ui.label(egui::RichText::new("Проверьте документ целиком, исправьте при необходимости и подтвердите.").color(theme::MUTED));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::primary(ui, total == 0, "К отправке →").clicked() { go_send = true; }
+                    if total > 0 { theme::status(ui, &format!("Осталось {total}"), theme::AMBER, theme::AMBER_BG); }
+                    else { theme::status(ui, "Проверено", theme::GREEN, theme::GREEN_BG); }
+                });
+            });
+            ui.horizontal_wrapped(|ui| {
+                if theme::tab(ui, !self.review_show_ready, "Требуют проверки").clicked() { self.review_show_ready = false; }
+                if theme::tab(ui, self.review_show_ready, "Все неотправленные").clicked() { self.review_show_ready = true; }
+                ui.separator();
+                if ui.add_enabled(editable && total > 0, egui::Button::new("Отметить все PDF проверенными…")).clicked() {
+                    match self.delivery.review_files() {
+                        Ok(files) => self.approval_selection = Some(files.iter().filter(|file| file.state == "review").map(|file| file.id).collect()),
+                        Err(error) => result = Some(Err(error)),
+                    }
+                }
+            });
+        });
         let files = match self.delivery.reviewable_files(self.review_show_ready) {
             Ok(files) => files,
-            Err(error) => {
-                ui.label(format!("Не удалось загрузить список: {error:#}"));
-                return None;
-            }
+            Err(error) => { ui.colored_label(theme::ERROR, format!("Не удалось загрузить список: {error:#}")); return (go_send, Some(Err(error))); }
         };
         if files.is_empty() {
             self.approval_selection = None;
             self.review_selected = None;
             self.pdf_preview.invalidate();
-            theme::card(ui, |ui| { ui.label("PDF на проверке нет. Включите показ готовых вложений, чтобы проверить любой файл вручную."); });
-            return None;
-        }
-        let mut result = None;
-        let editable = self.worker.is_none();
-        let ready = files.iter().filter(|file| file.state == "review").count();
-        theme::card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("Файлов на проверке: {}", files.len()));
-                if ui.add_enabled(editable && ready > 0, egui::Button::new("Отметить все PDF проверенными…")).clicked() {
-                    self.approval_selection = Some(files.iter().filter(|file| file.state == "review").map(|file| file.id).collect());
-                }
+            egui::CentralPanel::default().frame(theme::panel_frame(theme::SURFACE)).show_inside(ui, |ui| {
+                ui.centered_and_justified(|ui| ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new("Все вложения проверены").size(24.0).strong().color(theme::GREEN));
+                    ui.label("Можно отправлять готовые письма или просмотреть любой файл вручную.");
+                    if theme::primary(ui, true, "К отправке →").clicked() { go_send = true; }
+                    if ui.button("Показать готовые вложения").clicked() { self.review_show_ready = true; }
+                }));
             });
-        });
-        if !files.iter().any(|file| Some(file.id) == self.review_selected) {
-            self.review_selected = files.first().map(|file| file.id);
+            return (go_send, result);
         }
-        ui.horizontal_top(|ui| {
-            let list_width = (ui.available_width() * 0.30).clamp(170.0, 300.0);
-            ui.allocate_ui_with_layout(egui::vec2(list_width, 1.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                theme::card(ui, |ui| {
-                    ui.strong("Требуют проверки");
-                    egui::ScrollArea::vertical().id_salt("review_file_list").max_height(680.0).show(ui, |ui| {
-                        for file in &files {
-                            let label = file.pdf.file_name().unwrap_or_default().to_string_lossy();
-                            ui.selectable_value(&mut self.review_selected, Some(file.id), label.as_ref());
-                            ui.label(format!("Строка {} · {}", file.row + 1, match file.state.as_str() { "editing" => "DOCX изменён", "review" => "Ожидает проверки", "pending" => "Готово к отправке", _ => "Ошибка отправки" }));
-                            ui.separator();
+        let query = self.review_query.trim().to_lowercase();
+        let visible: Vec<_> = files.iter().filter(|file| query.is_empty()
+            || file.pdf.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains(&query)
+            || file.package.to_lowercase().contains(&query)
+            || (file.row + 1).to_string() == query).collect();
+        if !visible.iter().any(|file| Some(file.id) == self.review_selected) {
+            self.review_selected = visible.first().map(|file| file.id);
+        }
+        let compact = ui.available_width() < 700.0;
+        if compact {
+            egui::TopBottomPanel::top("review_compact_list").frame(theme::panel_frame(theme::SURFACE)).show_inside(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.review_query).hint_text("Найти по имени или строке"));
+                let selected = visible.iter().find(|f| Some(f.id) == self.review_selected).map(|file| file.pdf.file_name().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_else(|| "Нет результатов".into());
+                egui::ComboBox::from_id_salt("review_compact_selector").selected_text(selected).show_ui(ui, |ui| {
+                    for file in &visible { ui.selectable_value(&mut self.review_selected, Some(file.id), file.pdf.file_name().unwrap_or_default().to_string_lossy()); }
+                });
+            });
+        } else {
+            egui::SidePanel::left("review_list").resizable(true).default_width(296.0)
+                .width_range(235.0..=(ui.available_width() * 0.42).max(235.0).min(430.0))
+                .frame(theme::panel_frame(theme::SURFACE)).show_inside(ui, |ui| {
+                ui.heading("Вложения");
+                ui.label(egui::RichText::new(format!("{} из {} файлов", visible.len(), files.len())).small().color(theme::MUTED));
+                ui.add(egui::TextEdit::singleline(&mut self.review_query).hint_text("Поиск по имени, пакету, строке").desired_width(f32::INFINITY));
+                ui.separator();
+                egui::ScrollArea::vertical().id_salt("review_file_list").auto_shrink([false, false]).show(ui, |ui| {
+                    if visible.is_empty() { ui.label("Ничего не найдено"); }
+                    for file in &visible {
+                        let label = file.pdf.file_name().unwrap_or_default().to_string_lossy();
+                        let state = match file.state.as_str() { "editing" => "Нужно обновить PDF", "review" => "Требует проверки", "pending" => "Готово", _ => "Ошибка отправки" };
+                        let selected = Some(file.id) == self.review_selected;
+                        let fill = if selected { theme::PEACH } else { theme::SURFACE };
+                        egui::Frame::new().fill(fill).corner_radius(7).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
+                            let response = ui.add_sized([ui.available_width(), 30.0], egui::Button::new(egui::RichText::new(label.as_ref()).strong())
+                                .selected(selected).frame(false));
+                            if response.clicked() { self.review_selected = Some(file.id); }
+                            response.on_hover_text(label.as_ref());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new(format!("Строка {}", file.row + 1)).small().color(theme::MUTED));
+                                ui.label(egui::RichText::new(state).small().color(if file.state == "pending" { theme::GREEN } else { theme::AMBER }));
+                            });
+                        });
+                        ui.separator();
+                    }
+                });
+            });
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::DESK)).show_inside(ui, |ui| {
+            if let Some(file) = files.iter().find(|file| Some(file.id) == self.review_selected) {
+                egui::TopBottomPanel::top("review_details").frame(theme::panel_frame(theme::SURFACE)).show_inside(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(file.pdf.file_name().unwrap_or_default().to_string_lossy()).size(19.0).strong());
+                        theme::status(ui, &format!("Строка {}", file.row + 1), theme::MUTED, theme::SOFT);
+                    });
+                    ui.label(egui::RichText::new(&file.package).small().color(theme::MUTED));
+                    if !file.detail.is_empty() { ui.colored_label(theme::AMBER, &file.detail); }
+                    if file.editing { ui.colored_label(theme::ERROR, "PDF устарел — обновите его перед подтверждением."); }
+                    ui.horizontal_wrapped(|ui| {
+                        if theme::primary(ui, editable && file.state == "review", "Всё в порядке  →").clicked() {
+                            result = Some(self.delivery.approve(file.id).and_then(|_| self.refresh())
+                                .map(|_| "PDF проверен. Следующее вложение.".into()));
+                        }
+                        if ui.add_enabled(editable, egui::Button::new("Исправить DOCX")).clicked() {
+                            result = Some(self.edit_attachment(file.id, &file.state, &file.pdf));
+                        }
+                        if file.editing && ui.add_enabled(editable, egui::Button::new("Обновить PDF из DOCX")).clicked() {
+                            let update = self.delivery.require_review(file.id, &file.state)
+                                .and_then(|_| batch::review_pdf(office, &file.pdf.with_extension("docx"), &file.pdf))
+                                .and_then(|_| self.delivery.refreshed_attachment(file.id, "editing"))
+                                .and_then(|_| self.refresh());
+                            self.pdf_preview.invalidate();
+                            result = Some(update.map(|_| "PDF обновлён. Проверьте вложение ещё раз.".into()));
+                        }
+                        if ui.button("Открыть PDF отдельно").clicked() {
+                            result = Some(std::process::Command::new("explorer.exe").arg(&file.pdf)
+                                .spawn().map(|_| String::new()).map_err(Into::into));
                         }
                     });
                 });
-            });
-            ui.vertical(|ui| {
-                if let Some(file) = files.iter().find(|file| Some(file.id) == self.review_selected) {
-                    theme::card(ui, |ui| {
-                        ui.strong(file.pdf.file_name().unwrap_or_default().to_string_lossy().as_ref());
-                        ui.label(format!("{} · строка {}", file.package, file.row + 1));
-                        ui.colored_label(theme::AMBER, &file.detail);
-                        ui.horizontal_wrapped(|ui| {
-                            if theme::primary(ui, editable && file.state == "review", "Всё в порядке").clicked() {
-                                result = Some(self.delivery.approve(file.id).and_then(|_| self.refresh())
-                                    .map(|_| "PDF проверен. Письмо готово к отправке.".into()));
-                            }
-                            if ui.add_enabled(editable, egui::Button::new("Исправить DOCX здесь")).clicked() {
-                                result = Some(self.edit_attachment(file.id, &file.state, &file.pdf));
-                            }
-                            if ui.add_enabled(editable, egui::Button::new("Обновить PDF из DOCX")).clicked() {
-                                let state = &file.state;
-                                let update = self.delivery.require_review(file.id, state)
-                                    .and_then(|_| batch::review_pdf(office, &file.pdf.with_extension("docx"), &file.pdf))
-                                    .and_then(|_| self.delivery.refreshed_attachment(file.id, "editing"))
-                                    .and_then(|_| self.refresh());
-                                self.pdf_preview.invalidate();
-                                result = Some(update.map(|_| "PDF обновлён. Проверьте вложение ещё раз.".into()));
-                            }
-                            if ui.button("Открыть PDF отдельно").clicked() {
-                                result = Some(std::process::Command::new("explorer.exe").arg(&file.pdf)
-                                    .spawn().map(|_| String::new()).map_err(Into::into));
-                            }
-                        });
-                        if file.editing { ui.colored_label(theme::ACCENT, "PDF может быть устаревшим. Обновите его из DOCX до подтверждения."); }
-                        self.pdf_preview.show(ui, &file.pdf);
-                    });
-                }
-            });
+                self.pdf_preview.show(ui, &file.pdf);
+            } else {
+                ui.centered_and_justified(|ui| ui.label("Выберите вложение"));
+            }
         });
         if let Some(ids) = &self.approval_selection {
             let count = ids.len();
@@ -422,7 +479,7 @@ impl Screen {
             }
             if accept || close { self.approval_selection = None; }
         }
-        self.editor_dialog(ui, office).or(result)
+        (go_send, self.editor_dialog(ui, office).or(result))
     }
 
     fn edit_attachment(&mut self, id: i64, state: &str, pdf: &std::path::Path) -> Result<String> {
@@ -480,29 +537,63 @@ impl Screen {
             if ui.add_enabled(self.worker.is_none() && !self.test_address.trim().is_empty() && reviewed,
                 egui::Button::new("Отправить тест…")).clicked() { self.action = Some(Action::Test); }
         });
-        egui::ScrollArea::both().id_salt("queue_entries").max_height(280.0).show(ui, |ui| {
-            egui::Grid::new("queue_rows").striped(true).show(ui, |ui| {
-                for label in ["Строка", "Адресаты", "Тема", "Статус"] { ui.strong(label); }
-                ui.end_row();
-                for entry in &self.entries {
-                    ui.selectable_value(&mut self.selected, Some(entry.id), (entry.letter.row + 1).to_string());
-                    ui.label(entry.letter.recipients.join(", "));
-                    ui.label(&entry.letter.subject);
-                    let (foreground, background) = match entry.state.as_str() {
-                        "sent" => (theme::GREEN, theme::GREEN_BG),
-                        "failed" => (theme::ACCENT, theme::PEACH),
-                        "unknown" | "review" | "editing" => (theme::AMBER, theme::AMBER_BG),
-                        _ => (theme::INK, theme::CANVAS),
-                    };
-                    theme::status(ui, state_name(&entry.state), foreground, background);
-                    ui.end_row();
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.queue_query).hint_text("Найти адресата или тему").desired_width(220.0));
+            egui::ComboBox::from_id_salt("queue_filter").selected_text(if self.queue_filter.is_empty() { "Все статусы" } else { state_name(&self.queue_filter) }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.queue_filter, String::new(), "Все статусы");
+                for state in ["pending", "sent", "failed", "review", "editing", "unknown"] {
+                    ui.selectable_value(&mut self.queue_filter, state.to_owned(), state_name(state));
                 }
             });
         });
+        let compact = ui.available_width() < 710.0 || !ui.available_height().is_finite();
+        let query = self.queue_query.trim().to_lowercase();
+        let mut list_panel = |ui: &mut egui::Ui| {
+            ui.heading("Очередь писем");
+            let height = if compact { 315.0 } else { ui.available_height().max(120.0) };
+            egui::ScrollArea::vertical().id_salt("queue_entries").auto_shrink([false, false]).max_height(height).show(ui, |ui| {
+                for entry in self.entries.iter().filter(|entry| {
+                    (self.queue_filter.is_empty() || self.queue_filter == entry.state)
+                        && (query.is_empty() || entry.letter.recipients.join(" ").to_lowercase().contains(&query)
+                            || entry.letter.subject.to_lowercase().contains(&query)
+                            || (entry.letter.row + 1).to_string() == query)
+                }) {
+                    let picked = Some(entry.id) == self.selected;
+                    egui::Frame::new().fill(if picked { theme::PEACH } else { theme::SURFACE })
+                        .corner_radius(7).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let label = format!("{} · {}", entry.letter.row + 1, entry.letter.recipients.join(", "));
+                            if ui.add(egui::Button::new(egui::RichText::new(label).strong()).frame(false)).clicked() { self.selected = Some(entry.id); }
+                            let (fg, bg) = match entry.state.as_str() {
+                                "sent" => (theme::GREEN, theme::GREEN_BG), "failed" => (theme::ERROR, theme::ERROR_BG),
+                                "unknown" | "review" | "editing" => (theme::AMBER, theme::AMBER_BG), _ => (theme::MUTED, theme::SOFT),
+                            };
+                            theme::status(ui, state_name(&entry.state), fg, bg);
+                        });
+                        ui.label(egui::RichText::new(&entry.letter.subject).color(theme::MUTED));
+                    });
+                    ui.separator();
+                }
+            });
+        };
+        if compact { theme::card(ui, |ui| list_panel(ui)); }
+        else {
+            egui::SidePanel::left("mail_queue_list").resizable(true).default_width((ui.available_width() * 0.53).max(340.0)).width_range(300.0..=(ui.available_width() * 0.69).max(300.0))
+                .frame(theme::panel_frame(theme::SURFACE)).show_inside(ui, |ui| list_panel(ui));
+        }
+        let mut detail_panel = |ui: &mut egui::Ui| {
+            ui.label(egui::RichText::new("Выбранное письмо").size(18.0).strong());
         if let Some(entry) = self.entries.iter().find(|entry| Some(entry.id) == self.selected).cloned() {
             ui.separator();
+            ui.label(egui::RichText::new("Кому").small().color(theme::MUTED));
+            ui.label(entry.letter.recipients.join(", "));
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Тема").small().color(theme::MUTED));
             ui.strong(&entry.letter.subject);
+            ui.separator();
             ui.label(&entry.letter.body);
+            ui.separator();
+            ui.label(egui::RichText::new(&entry.file).color(theme::MUTED));
             if ui.button("Открыть вложение").clicked() && let Some(run) = self.active_run() {
                 result = Some(std::process::Command::new("explorer.exe").arg(run.folder.join(&entry.file))
                     .spawn().map(|_| String::new()).map_err(Into::into));
@@ -530,6 +621,13 @@ impl Screen {
                     if ui.button("Повторить отправку…").clicked() { self.retry_unknown = Some(entry.id); }
                 });
             }
+        }
+        };
+        if compact { theme::card(ui, |ui| detail_panel(ui)); }
+        else {
+            egui::CentralPanel::default().frame(theme::panel_frame(theme::SURFACE)).show_inside(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("letter_detail").auto_shrink([false, false]).show(ui, |ui| detail_panel(ui));
+            });
         }
         if refresh && let Err(error) = self.refresh() { result = Some(Err(error)); }
         result

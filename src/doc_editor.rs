@@ -133,10 +133,13 @@ impl DocEditor {
         } else { None };
         let title = self.source.file_name().unwrap_or_default().to_string_lossy().into_owned();
         egui::Modal::new(egui::Id::new("inline_docx_editor")).show(ctx, |ui| {
-            ui.set_width((ctx.screen_rect().width() - 70.0).clamp(360.0, 1000.0));
+            ui.set_width((ctx.screen_rect().width() - 56.0).clamp(360.0, 1320.0));
             ui.horizontal_wrapped(|ui| {
-                ui.heading(format!("Редактирование: {title}"));
-                if self.session.dirty { ui.label("Есть несохранённые изменения"); }
+                ui.vertical(|ui| {
+                    ui.heading("Редактор документа");
+                    ui.label(egui::RichText::new(&title).color(theme::MUTED));
+                    if self.session.dirty { theme::status(ui, "Не сохранено", theme::AMBER, theme::AMBER_BG); }
+                });
                 if theme::primary(ui, true, "Сохранить правки").clicked() { action = Some(EditorAction::Save); }
                 if ui.button("Закрыть").clicked() {
                     if self.session.dirty { self.confirm_cancel = true; } else { action = Some(EditorAction::Cancel); }
@@ -157,8 +160,10 @@ impl DocEditor {
                 }
                 ui.add(egui::DragValue::new(&mut self.font_size).range(6.0..=96.0).suffix(" пт"));
                 if ui.button("Размер").clicked() { self.command("format.size", json!({"size": self.font_size}), true); }
-                if ui.button("−").clicked() { self.zoom = (self.zoom - 0.25).max(0.5); }
-                if ui.button("+").clicked() { self.zoom = (self.zoom + 0.25).min(2.5); }
+                if ui.button("Целая страница").clicked() { self.zoom = 1.0; }
+                if ui.button("−").clicked() { self.zoom = (self.zoom / 1.25).max(0.5); }
+                ui.label(format!("{:.0}%", self.zoom * 100.0));
+                if ui.button("+").clicked() { self.zoom = (self.zoom * 1.25).min(3.0); }
                 let pages = self.session.layout().pages.len();
                 if ui.add_enabled(self.page > 0, egui::Button::new("‹")).clicked() { self.page -= 1; self.image = None; self.image_failed = false; }
                 ui.label(format!("{} / {}", self.page + 1, pages.max(1)));
@@ -195,9 +200,15 @@ impl DocEditor {
             if self.image_failed && ui.button("Повторить просмотр страницы").clicked() { self.image_failed = false; self.error = None; }
             if let Some(image) = self.image.clone() {
                 let size = image.size_vec2();
-                let scale = (ui.available_width() / size.x).min(1.0) * self.zoom;
-                egui::ScrollArea::both().id_salt("doc_editor_canvas").max_height((ctx.screen_rect().height() - 240.0).max(180.0)).show(ui, |ui| {
-                    let response = ui.add(egui::Image::new(&image).fit_to_exact_size(size * scale).sense(egui::Sense::click_and_drag())
+                let viewport = egui::vec2(ui.available_width(), (ctx.screen_rect().height() - 290.0).max(170.0));
+                let scale = ((viewport.x - 44.0) / size.x).min((viewport.y - 36.0) / size.y).max(0.01) * self.zoom;
+                let drawn = size * scale;
+                egui::Frame::new().fill(theme::DESK).show(ui, |ui| {
+                egui::ScrollArea::both().id_salt("doc_editor_canvas").auto_shrink([false, false]).max_height(viewport.y).show(ui, |ui| {
+                    let (surface, _) = ui.allocate_exact_size(viewport.max(drawn + egui::vec2(36.0, 32.0)), egui::Sense::hover());
+                    let paper = egui::Rect::from_center_size(surface.center(), drawn);
+                    ui.painter().rect_filled(paper.translate(egui::vec2(0.0, 3.0)), 1, theme::LINE);
+                    let response = ui.put(paper, egui::Image::new(&image).fit_to_exact_size(drawn).sense(egui::Sense::click_and_drag())
                         .alt_text("Редактируемая страница DOCX"));
                     let point = |pos: egui::Pos2| (response.rect.clamp(pos) - response.rect.min) / scale;
                     if response.clicked() && let Some(pos) = response.interact_pointer_pos() {
@@ -231,6 +242,7 @@ impl DocEditor {
                         let top = response.rect.min + egui::vec2(caret.x, caret.top) * scale;
                         ui.painter().line_segment([top, top + egui::vec2(0.0, caret.height * scale)], egui::Stroke::new(1.5_f32, theme::ACCENT));
                     }
+                });
                 });
             }
             if self.image.is_none() && !self.image_failed { ui.ctx().request_repaint(); }
