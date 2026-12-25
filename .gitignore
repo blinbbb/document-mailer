@@ -1,0 +1,16 @@
+/target/
+/.rust-local/
+/.prototype/
+/dist/
+/test/
+/st.py
+
+# Local documents, mail projects, and credentials
+*.docx
+*.xlsx
+*.pdf
+*.mailer
+*.sqlite3*
+*.enc
+.env
+.env.*
