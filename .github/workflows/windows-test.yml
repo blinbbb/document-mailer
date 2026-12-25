@@ -1,6 +1,12 @@
 name: Windows tests and portable build
 on:
   workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Commit, branch or release tag to build
+        required: true
+        default: main
+        type: string
 permissions:
   contents: read
 jobs:
@@ -11,6 +17,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
       - name: Install Rust
         shell: pwsh
         run: |
@@ -40,6 +49,6 @@ jobs:
         run: ./build.ps1 -ZipOnly
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: DocumentMailer-win-x64
+          name: DocumentMailer-win-x64-${{ github.run_id }}
           path: dist/DocumentMailer-win-x64.zip
           if-no-files-found: error
