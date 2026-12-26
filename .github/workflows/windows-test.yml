@@ -74,6 +74,7 @@ jobs:
 
   publish:
     # A release commit is an explicit request to publish, not every push to main.
+    # Review the UI snapshot artifact and pass Windows tests before making a release commit.
     if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release v')
     needs: windows
     runs-on: ubuntu-latest
