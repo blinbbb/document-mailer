@@ -15,7 +15,7 @@ fn render(path: &Path, index: usize) -> Result<PageImage> {
     let page = pdf.pages().get(index).context("В PDF нет этой страницы")?;
     let (w, h) = page.render_dimensions();
     ensure!(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0, "Неверный размер страницы PDF");
-    let scale = (1800.0_f32 / w.max(h)).min(2.0);
+    let scale = (3000.0_f32 / w.max(h)).min(3.5);
     let settings = RenderSettings { x_scale: scale, y_scale: scale,
         bg_color: hayro::vello_cpu::color::palette::css::WHITE, ..Default::default() };
     let (width, height) = hayro::render_size(page, &settings);

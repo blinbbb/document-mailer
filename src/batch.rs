@@ -1,4 +1,4 @@
-use crate::office::{Office, PageLayout, replacement};
+use crate::office::{Office, PageLayout, Zone, replacement};
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
@@ -31,6 +31,7 @@ impl Rule {
 pub struct Template {
     pub document: PathBuf,
     pub fields: BTreeMap<String, Option<usize>>,
+    pub protected: Vec<Zone>,
 }
 
 pub fn cell(row: &[String], column: usize) -> &str {
@@ -60,16 +61,33 @@ pub fn prepare(office: &Office, row: &[String], template: &Template, docx: &Path
     office.strict_pdf(docx, pdf)
 }
 
-pub fn layout_warning(before: &PageLayout, after: &PageLayout) -> Option<String> {
-    if after.lines.len() > before.lines.len() {
+/// Warn about newly occupied protected geometry, not a harmless increase in line count.
+/// User-defined zones take precedence on their page; otherwise use non-background images,
+/// shapes and horizontal rules. Existing designed overlaps are ignored in automatic mode;
+/// explicitly marked zones are always forbidden, even if the template already overlaps.
+pub fn layout_warning(before: &PageLayout, after: &PageLayout, protected: &[Zone]) -> Option<String> {
+    if after.pages.len() > before.pages.len() {
         return Some(format!("Страниц стало больше: {} → {}. Проверьте разрывы и длинные поля.",
-            before.lines.len(), after.lines.len()));
+            before.pages.len(), after.pages.len()));
     }
-    let pages = before.lines.iter().zip(&after.lines).enumerate()
-        .filter_map(|(index, (old, new))| (new > old).then(|| (index + 1).to_string()))
-        .collect::<Vec<_>>();
-    if pages.is_empty() { return None; }
-    Some(format!("На страницах {} стало больше строк. Проверьте, помещается ли текст.", pages.join(", ")))
+    let overlap = |text: &[Zone], z: Zone| text.iter().map(|t| t.overlap(z)).sum::<f32>();
+    let mut pages = Vec::new();
+    for (index, (old, new)) in before.pages.iter().zip(&after.pages).enumerate() {
+        let manual: Vec<_> = protected.iter().copied().filter(|z| z.page == index && z.valid()).collect();
+        let zones = if manual.is_empty() { &new.objects } else { &manual };
+        let collision = zones.iter().any(|&z| {
+            let previous = if manual.is_empty() {
+                old.objects.iter().copied().filter(|prior|
+                    (prior.x0-z.x0).abs()+(prior.y0-z.y0).abs()+(prior.x1-z.x1).abs()+(prior.y1-z.y1).abs() < 0.12)
+                    .map(|prior| overlap(&old.text, prior)).fold(0.0, f32::max)
+            } else { 0.0 };
+            overlap(&new.text,z) > previous + 0.00002
+        });
+        if collision { pages.push((index+1).to_string()); }
+    }
+    if pages.is_empty() { None } else {
+        Some(format!("Текст пересекает защищённую область (печать, линию или рисунок) на стр. {}.", pages.join(", ")))
+    }
 }
 
 pub fn review_pdf(office: &Office, docx: &Path, pdf: &Path) -> Result<()> {
@@ -91,4 +109,24 @@ pub fn output_name(row: usize, value: &str) -> String {
     }).collect();
     let title = title.trim_end_matches(['.', ' ']);
     if title.is_empty() { format!("Строка {}", row + 1) } else { format!("{} - {title}", row + 1) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::office::PageGeometry;
+    #[test]
+    fn protected_geometry_catches_new_text_on_seal_but_not_extra_lines_above() {
+        let zone=Zone::new(0,[0.15,0.72],[0.85,0.76]);
+        let line=|y| Zone::new(0,[0.2,y],[0.8,y+0.02]);
+        let before=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60)],objects:vec![zone]}] };
+        let harmless=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60),line(0.64),line(0.68)],objects:vec![zone]}] };
+        let collision=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60),line(0.73)],objects:vec![zone]}] };
+        assert!(layout_warning(&before,&harmless,&[]).is_none());
+        assert!(layout_warning(&before,&collision,&[]).is_some());
+        assert!(layout_warning(&before,&collision,&[zone]).is_some());
+        assert!(layout_warning(&collision,&collision,&[]).is_none());
+        let extra=PageLayout { pages:vec![PageGeometry::default(),PageGeometry::default()] };
+        assert!(layout_warning(&before,&extra,&[]).is_some());
+    }
 }

@@ -8,13 +8,32 @@ use wordcraft_engine::Session;
 
 pub enum EditorAction { Save, Cancel }
 
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum DocumentZoom { #[default] Comfort, Width, Page, Percent(f32) }
+impl DocumentZoom {
+    pub fn scale(self, logical: egui::Vec2, viewport: egui::Vec2) -> f32 {
+        let fit_width = (viewport.x-42.0).max(1.0)/logical.x.max(1.0);
+        let fit_page = fit_width.min((viewport.y-38.0).max(1.0)/logical.y.max(1.0));
+        match self { Self::Comfort => fit_width.min(1.75), Self::Width => fit_width, Self::Page => fit_page, Self::Percent(n) => n }.max(0.01)
+    }
+    pub fn toolbar(&mut self, ui:&mut egui::Ui, displayed:f32) {
+        if theme::tab(ui,*self==Self::Comfort,"Удобный").clicked() { *self=Self::Comfort; }
+        if theme::tab(ui,*self==Self::Width,"По ширине").clicked() { *self=Self::Width; }
+        if theme::tab(ui,*self==Self::Page,"Целая страница").clicked() { *self=Self::Page; }
+        if ui.button("−").on_hover_text("Уменьшить").clicked() { *self=Self::Percent((displayed/1.25).clamp(0.25,4.0)); }
+        ui.label(format!("{:.0}%", displayed*100.0));
+        if ui.button("+").on_hover_text("Увеличить").clicked() { *self=Self::Percent((displayed*1.25).clamp(0.25,4.0)); }
+    }
+}
+
 pub struct DocEditor {
     session: Session,
     source: PathBuf,
     page: usize,
     image: Option<TextureHandle>,
     error: Option<String>,
-    zoom: f32,
+    zoom: DocumentZoom,
+    displayed_scale: f32,
     font_size: f32,
     font_name: String,
     drag_start: Option<egui::Vec2>,
@@ -28,17 +47,19 @@ pub struct DocEditor {
 impl DocEditor {
     pub fn open(path: &Path) -> Result<Self> {
         Ok(Self { session: office::open_word(path)?, source: path.to_owned(), page: 0,
-            image: None, error: None, zoom: 1.0, font_size: 12.0, font_name: "Times New Roman".into(), drag_start: None, confirm_cancel: false,
+            image: None, error: None, zoom: DocumentZoom::default(), displayed_scale:1.0, font_size: 12.0, font_name: "Times New Roman".into(), drag_start: None, confirm_cancel: false,
             image_failed: false, fields: Vec::new(), field: 0, bindings: BTreeMap::new() })
     }
 
     pub fn set_fields(&mut self, fields: Vec<(String, String, usize)>) { self.fields = fields; }
 
+    pub fn set_error(&mut self, error: &anyhow::Error) { self.error=Some(format!("{error:#}")); }
+
     pub fn bindings(&self) -> &BTreeMap<String, usize> { &self.bindings }
 
     pub fn save(&mut self) -> Result<()> {
         let result = self.save_atomic();
-        if result.is_err() { self.session.dirty = true; }
+        if let Err(error) = &result { self.session.dirty = true; self.error = Some(format!("{error:#}")); }
         result
     }
 
@@ -132,16 +153,17 @@ impl DocEditor {
             Some(EditorAction::Save)
         } else { None };
         let title = self.source.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        egui::Modal::new(egui::Id::new("inline_docx_editor")).show(ctx, |ui| {
-            ui.set_width((ctx.screen_rect().width() - 56.0).clamp(360.0, 1320.0));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::SURFACE)
+            .inner_margin(egui::Margin::same(12))).show(ctx, |ui| {
+            ui.set_min_size(ui.available_size());
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
-                    ui.heading("Редактор документа");
+                    ui.heading("Редактор DOCX");
                     ui.label(egui::RichText::new(&title).color(theme::MUTED));
                     if self.session.dirty { theme::status(ui, "Не сохранено", theme::AMBER, theme::AMBER_BG); }
                 });
                 if theme::primary(ui, true, "Сохранить правки").clicked() { action = Some(EditorAction::Save); }
-                if ui.button("Закрыть").clicked() {
+                if ui.button("← Закрыть").clicked() {
                     if self.session.dirty { self.confirm_cancel = true; } else { action = Some(EditorAction::Cancel); }
                 }
             });
@@ -160,10 +182,8 @@ impl DocEditor {
                 }
                 ui.add(egui::DragValue::new(&mut self.font_size).range(6.0..=96.0).suffix(" пт"));
                 if ui.button("Размер").clicked() { self.command("format.size", json!({"size": self.font_size}), true); }
-                if ui.button("Целая страница").clicked() { self.zoom = 1.0; }
-                if ui.button("−").clicked() { self.zoom = (self.zoom / 1.25).max(0.5); }
-                ui.label(format!("{:.0}%", self.zoom * 100.0));
-                if ui.button("+").clicked() { self.zoom = (self.zoom * 1.25).min(3.0); }
+                ui.separator();
+                self.zoom.toolbar(ui,self.displayed_scale);
                 let pages = self.session.layout().pages.len();
                 if ui.add_enabled(self.page > 0, egui::Button::new("‹")).clicked() { self.page -= 1; self.image = None; self.image_failed = false; }
                 ui.label(format!("{} / {}", self.page + 1, pages.max(1)));
@@ -199,13 +219,14 @@ impl DocEditor {
             if let Some(error) = &self.error { ui.colored_label(theme::ACCENT, error); }
             if self.image_failed && ui.button("Повторить просмотр страницы").clicked() { self.image_failed = false; self.error = None; }
             if let Some(image) = self.image.clone() {
-                let size = image.size_vec2();
-                let viewport = egui::vec2(ui.available_width(), (ctx.screen_rect().height() - 290.0).max(170.0));
-                let scale = ((viewport.x - 44.0) / size.x).min((viewport.y - 36.0) / size.y).max(0.01) * self.zoom;
+                let size = image.size_vec2()/office::WORD_RENDER_SCALE;
+                let viewport = ui.available_size().max(egui::vec2(1.0,1.0));
+                let scale = self.zoom.scale(size,viewport);
+                self.displayed_scale = scale;
                 let drawn = size * scale;
                 egui::Frame::new().fill(theme::DESK).show(ui, |ui| {
                 egui::ScrollArea::both().id_salt("doc_editor_canvas").auto_shrink([false, false]).max_height(viewport.y).show(ui, |ui| {
-                    let (surface, _) = ui.allocate_exact_size(viewport.max(drawn + egui::vec2(36.0, 32.0)), egui::Sense::hover());
+                    let (surface, _) = ui.allocate_exact_size((viewport-egui::vec2(14.0,14.0)).max(drawn + egui::vec2(24.0,24.0)), egui::Sense::hover());
                     let paper = egui::Rect::from_center_size(surface.center(), drawn);
                     ui.painter().rect_filled(paper.translate(egui::vec2(0.0, 3.0)), 1, theme::LINE);
                     let response = ui.put(paper, egui::Image::new(&image).fit_to_exact_size(drawn).sense(egui::Sense::click_and_drag())

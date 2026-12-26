@@ -15,6 +15,8 @@ pub struct Settings {
     pub sheet: String,
     pub header: usize,
     pub fields: [Option<BTreeMap<String, Option<usize>>>; 2],
+    #[serde(default)]
+    pub protected: [Vec<crate::office::Zone>; 2],
     pub rule_column: Option<usize>,
     pub condition: Condition,
     pub expected: String,
@@ -92,10 +94,11 @@ mod tests {
         std::fs::write(&book, "book fixture")?;
         std::fs::write(&template, "template fixture")?;
         let mut settings = Settings {
-            version: 1, sheet: "Данные".into(), header: 2, fields: [Some(BTreeMap::new()), None],
+            version: 1, sheet: "Данные".into(), header: 2, fields: [Some(BTreeMap::new()), None], protected: Default::default(),
             rule_column: None, condition: Condition::Filled, expected: String::new(),
             filename_column: Some(0), mail: Draft::default(),
         };
+        settings.protected[0].push(crate::office::Zone::new(0,[0.2,0.65],[0.8,0.72]));
         settings.mail.recipients.insert(3);
         settings.mail.profile_id = Some("local-profile".into());
         save(&package, &settings, &book, [Some(&template), None])?;
@@ -103,6 +106,7 @@ mod tests {
         assert_eq!(archive.len(), 3);
         let opened = open(&package, work.path())?;
         assert_eq!(opened.settings.header, 2);
+        assert_eq!(opened.settings.protected,settings.protected);
         assert_eq!(opened.settings.mail.profile_id.as_deref(), Some("local-profile"));
         assert!(opened.settings.mail.recipients.contains(&3));
         assert_eq!(std::fs::read(opened.book)?, b"book fixture");

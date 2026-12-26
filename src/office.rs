@@ -19,8 +19,31 @@ pub struct Office {
 
 #[derive(Clone, Debug)]
 pub struct PageLayout {
-    pub lines: Vec<u64>,
+    pub pages: Vec<PageGeometry>,
 }
+
+/// Rectangles in normalized page coordinates, not raster pixels; survive zoom and DPI.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Zone { pub page: usize, pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32 }
+impl Zone {
+    pub fn new(page: usize, a: [f32; 2], b: [f32; 2]) -> Self {
+        Self { page, x0:a[0].min(b[0]).clamp(0.0,1.0), y0:a[1].min(b[1]).clamp(0.0,1.0),
+            x1:a[0].max(b[0]).clamp(0.0,1.0), y1:a[1].max(b[1]).clamp(0.0,1.0) }
+    }
+    pub fn valid(self) -> bool {
+        [self.x0,self.y0,self.x1,self.y1].iter().all(|v|v.is_finite() && (0.0..=1.0).contains(v))
+            && self.x1-self.x0 > 0.001 && self.y1-self.y0 > 0.0005
+    }
+    pub fn overlap(self, other: Self) -> f32 {
+        if self.page != other.page { return 0.0; }
+        (self.x1.min(other.x1)-self.x0.max(other.x0)).max(0.0)
+         * (self.y1.min(other.y1)-self.y0.max(other.y0)).max(0.0)
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct PageGeometry { pub text: Vec<Zone>, pub objects: Vec<Zone> }
+
+pub const WORD_RENDER_SCALE: f32 = 3.0;
 
 pub struct WordSelection {
     anchor: Value,
@@ -75,11 +98,49 @@ impl Office {
     }
 
     pub fn page_layout(&self, source: &Path) -> Result<PageLayout> {
-        let layout = word_command(&mut open_word(source)?, "document.layout", &json!({}))?;
-        let lines = layout["pages"].as_array().context("Нет страниц документа")?.iter()
-            .map(|page| page["lines"].as_u64().context("Нет числа строк на странице"))
-            .collect::<Result<_>>()?;
-        Ok(PageLayout { lines })
+        use wordcraft_engine::layout::{Placed, para::ClKind, turn_point};
+        let session = open_word(source)?;
+        let layout = session.export_layout();
+        let pages = layout.pages.iter().enumerate().map(|(index, page)| {
+            let zone = |x:f32,y:f32,w:f32,h:f32| Zone::new(index,[x/page.w,y/page.h],[(x+w)/page.w,(y+h)/page.h]);
+            let mut out = PageGeometry::default();
+            // The very same positioned text / objects that WordCraft exports to PDF.
+            // Ignore spaces, inline anchors and layout-only cells. Graphic backgrounds that
+            // occupy most of the page are intentionally excluded: designate a zone for those.
+            for item in page.items.iter().chain(&page.header).chain(&page.footer) {
+                match item {
+                    Placed::Lines { para, l0, l1, x, y, turn, .. } => {
+                        if let Some(first) = para.lines.get(*l0) {
+                            for line in para.lines.get(*l0..*l1).unwrap_or_default() {
+                                let baseline = line.baseline - first.top;
+                                for k in line.c0..line.c1 {
+                                    if !para.clusters.get(k).is_some_and(|c| c.kind == ClKind::Text && c.g1 > c.g0) { continue; }
+                                    if let (Some(left), Some(right)) = (line.cl_left(k),line.cl_right(k)) {
+                                        let a = turn_point(*turn,*x,*y,left.min(right),baseline-line.text_asc);
+                                        let b = turn_point(*turn,*x,*y,left.max(right),baseline+line.text_desc);
+                                        let z = Zone::new(index,[a.0/page.w,a.1/page.h],[b.0/page.w,b.1/page.h]);
+                                        if z.valid() { out.text.push(z); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Placed::Image { rect, spin, .. } | Placed::Shape { rect, spin, .. } | Placed::Graphic { rect, spin, .. } => {
+                        let r = spin.bounds(*rect);
+                        let z=zone(r.x,r.y,r.w,r.h);
+                        if z.valid() && z.x1-z.x0 < 0.95 && z.y1-z.y0 < 0.85
+                            && (z.x1-z.x0)*(z.y1-z.y0) < 0.45 { out.objects.push(z); }
+                    }
+                    Placed::Rule { x0,y0,x1,y1,.. } if (x1-x0).abs() > 15.0 && (y1-y0).abs() < 3.0 => {
+                        let z=zone(x0.min(*x1),y0.min(*y1)-1.5,(x1-x0).abs(),(y1-y0).abs()+3.0);
+                        if z.valid() { out.objects.push(z); }
+                    }
+                    _ => {}
+                }
+            }
+            out
+        }).collect();
+        Ok(PageLayout { pages })
     }
 
     pub fn sheets(&self, source: &Path) -> Result<Vec<Sheet>> {
@@ -202,7 +263,7 @@ pub(crate) fn render_word_page(session: &mut Session, page: usize) -> Result<Vec
     let temp = tempfile::tempdir()?;
     let png = temp.path().join("page.png");
     word_command(session, "file.exportPng", &json!({
-        "path": png, "page": page + 1, "scale": 1.0, "strict": true
+        "path": png, "page": page + 1, "scale": WORD_RENDER_SCALE, "strict": true
     }))?;
     Ok(fs::read(png)?)
 }
@@ -298,6 +359,47 @@ pub(crate) fn make_text_fixture(path: &Path, text: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) fn make_book_fixture(path: &Path) -> Result<()> {
+    let office=Office::discover();
+    run_grid(&office.grid, ["run".as_ref(), "--sample".as_ref(), "grades".as_ref(),
+        "--out".as_ref(), path.as_os_str(), "--quiet".as_ref()])?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn make_certificate_fixture(path: &Path) -> Result<()> {
+    let mut session=Session::new(Document::new());
+    let mut run=|id:&str, params:Value| word_command(&mut session,id,&params);
+    run("para.alignCenter",json!({}))?;
+    run("format.size",json!({"size":34}))?;
+    run("format.bold",json!({}))?;
+    run("text.insert",json!({"text":"ДИПЛОМ","raw":true}))?;
+    run("text.newParagraph",json!({}))?;
+    run("format.size",json!({"size":15}))?;
+    run("format.bold",json!({}))?;
+    for text in ["Демонстрационный получатель", "За успешное участие в учебном конкурсе",
+        "Учебный проект · 2026", "Документ с тестовыми данными, не является официальным"] {
+        run("text.insert",json!({"text":text,"raw":true}))?;
+        run("text.newParagraph",json!({}))?;
+    }
+    run("caret.docStart",json!({}))?;
+    for (kind,x,y,w,h,color) in [
+        ("rectangle",80,35,450,14,"244BAB"),
+        ("rectangle",125,290,360,5,"244BAB"),
+        ("ellipse",255,560,95,95,"C3D7F9"),
+        ("rectangle",80,730,450,14,"244BAB"),
+    ] {
+        run("insert.shape",json!({"kind":kind,"width":w,"height":h}))?;
+        run("arrange.wrap",json!({"wrap":"behindText"}))?;
+        run("arrange.bounds",json!({"page":0,"x":x,"y":y,"width":w,"height":h}))?;
+        run("shape.fill",json!({"color":color}))?;
+        run("caret.docStart",json!({}))?;
+    }
+    run("file.save",json!({"path":path}))?;
+    Ok(())
+}
+
+#[cfg(test)]
 pub(crate) fn text_fixture_points(source: &Path, text: &str) -> Result<[(f32, f32); 2]> {
     let mut session = open_word(source)?;
     let mut point = |end: bool| -> Result<_> {
@@ -340,19 +442,40 @@ mod tests {
     }
 
     #[test]
-    fn generated_documents_with_new_wrapped_lines_get_a_layout_warning() -> Result<()> {
+    fn wrapped_lines_only_warn_when_they_reach_protected_zone() -> Result<()> {
         let office = Office::discover();
         let fixt = tempfile::tempdir()?;
         let source = fixt.path().join("source.docx");
         let edited = fixt.path().join("edited.docx");
         let pdf = fixt.path().join("edited.pdf");
         make_text_fixture(&source, "{{ФИО}}")?;
-        let template = Template { document: source.clone(), fields: BTreeMap::from([("{{ФИО}}".into(), Some(0))]) };
+        let template = Template { document: source.clone(), fields: BTreeMap::from([("{{ФИО}}".into(), Some(0))]), protected: Vec::new() };
         let initial = office.page_layout(&source)?;
         prepare(&office, &["Short Name".into()], &template, &edited, &pdf)?;
-        assert!(crate::batch::layout_warning(&initial, &office.page_layout(&edited)?).is_none());
+        assert!(crate::batch::layout_warning(&initial, &office.page_layout(&edited)?, &[]).is_none());
         prepare(&office, &["A very long example name ".repeat(20)], &template, &edited, &pdf)?;
-        assert!(crate::batch::layout_warning(&initial, &office.page_layout(&edited)?).is_some());
+        let long = office.page_layout(&edited)?;
+        assert!(long.pages.len() == initial.pages.len());
+        assert!(crate::batch::layout_warning(&initial, &long, &[]).is_none());
+        let target = long.pages[0].text.iter().copied().max_by(|a,b| a.y1.total_cmp(&b.y1)).unwrap();
+        let zone=Zone::new(0,[0.05,target.y0],[0.95,target.y1+0.002]);
+        assert!(crate::batch::layout_warning(&initial, &long, &[zone]).is_some());
+        // Build a real floating rectangle covering the bottom wrapped line; compare actual
+        // WordCraft export geometry after a round trip through DOCX, not just row counts.
+        let protected_source=fixt.path().join("protected.docx");
+        let layout=open_word(&source)?.export_layout();
+        let (w,h)=(layout.pages[0].w,layout.pages[0].h);
+        office.patch_doc(&source,&[&protected_source],vec![
+            json!({"command":"caret.docStart","params":{}}),
+            json!({"command":"insert.shape","params":{"kind":"rectangle","width":w*0.8,"height":(target.y1-target.y0)*h+4.0}}),
+            json!({"command":"arrange.wrap","params":{"wrap":"behindText"}}),
+            json!({"command":"arrange.bounds","params":{"page":0,"x":w*0.1,"y":target.y0*h,"width":w*0.8,"height":(target.y1-target.y0)*h+4.0}}),
+        ])?;
+        let initial_with_object=office.page_layout(&protected_source)?;
+        assert!(!initial_with_object.pages[0].objects.is_empty(),"WordCraft layout did not report the protected shape");
+        let protected_template=Template{document:protected_source,fields:template.fields.clone(),protected:Vec::new()};
+        prepare(&office,&["A very long example name ".repeat(20)],&protected_template,&edited,&pdf)?;
+        assert!(crate::batch::layout_warning(&initial_with_object,&office.page_layout(&edited)?,&[]).is_some());
         Ok(())
     }
 
@@ -388,7 +511,7 @@ mod tests {
                 json!({"command": "text.insert", "params": {"text": "{{Получатель}}", "raw": true}}),
             ])?;
             let fields = tags(&office.word_text(&document)?).into_iter().map(|tag| (tag, Some(0))).collect();
-            Ok(Template { document, fields })
+            Ok(Template { document, fields, protected: Vec::new() })
         };
         let standard = template("Основной")?;
         let alternative = template("Дополнительный")?;
