@@ -47,7 +47,8 @@ impl DocEditor {
         let parent = self.source.parent().context("У DOCX нет папки")?;
         let folder = tempfile::tempdir_in(parent)?;
         let output = folder.path().join("edited.docx");
-        office::word_command(&mut self.session, "file.save", &json!({"path": output, "strict": true}))?;
+        // WordCraft only accepts strict for PDF/PNG exports; DOCX is validated by reopening it.
+        office::word_command(&mut self.session, "file.save", &json!({"path": output}))?;
         office::open_word(&output).context("Не удалось прочитать сохранённый DOCX")?;
         let mut staged = tempfile::NamedTempFile::new_in(parent)?;
         let mut source = std::fs::File::open(output)?;
