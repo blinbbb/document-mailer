@@ -400,14 +400,17 @@ impl Screen {
                 ui.separator();
                 egui::ScrollArea::vertical().id_salt("review_file_list").auto_shrink([false, false]).show(ui, |ui| {
                     if visible.is_empty() { ui.label("Ничего не найдено"); }
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.spacing_mut().button_padding = egui::vec2(4.0, 3.0);
+                    ui.spacing_mut().interact_size.y = 20.0;
                     for file in &visible {
                         let label = file.pdf.file_name().unwrap_or_default().to_string_lossy();
                         let state = match file.state.as_str() { "editing" => "Нужно обновить PDF", "review" => "Требует проверки", "pending" => "Готово", _ => "Ошибка отправки" };
                         let selected = Some(file.id) == self.review_selected;
                         let fill = if selected { theme::PEACH } else { theme::SURFACE };
-                        egui::Frame::new().fill(fill).corner_radius(7).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
-                            let response = ui.add_sized([ui.available_width(), 30.0], egui::Button::new(egui::RichText::new(label.as_ref()).strong())
-                                .selected(selected).frame(false));
+                        egui::Frame::new().fill(fill).corner_radius(7).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+                            let response = ui.add_sized([ui.available_width(), 26.0], egui::Button::new(egui::RichText::new(label.as_ref()).strong())
+                                .selected(selected).frame(false).truncate());
                             if response.clicked() { self.review_selected = Some(file.id); }
                             response.on_hover_text(label.as_ref());
                             ui.horizontal_wrapped(|ui| {
