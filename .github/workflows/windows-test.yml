@@ -102,9 +102,13 @@ jobs:
           cp portable/DocumentMailer-win-x64.zip "$zip"
           unzip -tq "$zip"
           unzip -Z1 "$zip" > entries.txt
-          grep -Eq '(^|/)document-mailer\.exe$' entries.txt
-          grep -Eq '(^|/)engines/GridCraft/gridcraft-cli\.exe$' entries.txt
-          grep -Eq '(^|/)licenses/WordCraft/' entries.txt
+          version="${tag#v}"
+          folder="DocumentMailer-$version"
+          grep -Fx "$folder/document-mailer.exe" entries.txt
+          grep -Fx "$folder/engines/GridCraft/gridcraft-cli.exe" entries.txt
+          grep -F "$folder/licenses/WordCraft/" entries.txt >/dev/null
+          [[ "$(unzip -p "$zip" "$folder/VERSION.txt" | tr -d '\r')" == "$version" ]] || { echo "Archive version does not match $tag"; exit 1; }
+          echo "Validated portable version: $version"
           if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
             [[ "$(gh api "repos/$REPO/git/ref/tags/$tag" --jq .object.sha)" == "$SOURCE_SHA" ]]
             if ! gh release view "$tag" --repo "$REPO" --json assets --jq '.assets[].name' | grep -Fx "$zip"; then

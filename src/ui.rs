@@ -625,10 +625,17 @@ impl Mailer {
     }
 
     fn templates(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("2. Шаблоны документов").size(23.0).strong());
+        let compact_header=ui.ctx().screen_rect().height()<820.0 || ui.available_width()<1000.0;
+        if compact_header {
+            ui.spacing_mut().interact_size.y=26.0;
+            ui.spacing_mut().button_padding=egui::vec2(7.0,4.0);
+            ui.spacing_mut().item_spacing=egui::vec2(6.0,5.0);
+        }
+        ui.label(RichText::new("2. Шаблоны документов").size(if compact_header {19.0} else {23.0}).strong());
         let mut result = None;
         let mut selection_result = None;
-        theme::card(ui, |ui| ui.horizontal_wrapped(|ui| {
+        template_bar(ui, compact_header, |ui| ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
             if theme::tab(ui, self.active_doc == 0, "Основной").clicked() { self.active_doc = 0; }
             if theme::tab(ui, self.active_doc == 1, "По условию").clicked() { self.active_doc = 1; }
             if theme::primary(ui, true, "Открыть DOCX…").clicked()
@@ -648,9 +655,10 @@ impl Mailer {
             return;
         };
         let headers = self.book.as_ref().map(Book::headers).unwrap_or_default();
-        theme::card(ui, |ui| {
+        template_bar(ui, compact_header, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&doc.title).strong());
+                ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
+                ui.add(egui::Label::new(RichText::new(&doc.title).strong()).truncate()).on_hover_text(&doc.title);
                 if theme::primary(ui, true, "Редактировать DOCX здесь").clicked() {
                     match DocEditor::open(&doc.template.document) {
                         Ok(mut editor) => {
@@ -681,7 +689,7 @@ impl Mailer {
         });
         // Reserve both panes from the actual window before drawing any content. A long
         // column name must not expand the inspector and push the paper past the viewport.
-        let split = ui.available_width() >= 720.0;
+        let split = ui.available_width() >= 720.0 && ui.ctx().screen_rect().height() >= 700.0 && ui.available_height() >= 270.0;
         let mut show_controls = self.template_controls_open;
         if !split {
             ui.horizontal_wrapped(|ui| {
@@ -799,12 +807,11 @@ impl Mailer {
         let mut draw_preview = |preview: &mut egui::Ui| {
             preview.horizontal_wrapped(|ui| {
                 ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
-                ui.strong("Страница");
-                if ui.add_enabled(doc.page > 0, egui::Button::new("Назад")).clicked() {
+                if ui.add_enabled(doc.page > 0, egui::Button::new("‹")).on_hover_text("Предыдущая страница").clicked() {
                     result = Some(doc.turn(&self.office, ui.ctx(), doc.page - 1));
                 }
                 ui.label(format!("{} / {}", doc.page + 1, doc.pages));
-                if ui.add_enabled(doc.page + 1 < doc.pages, egui::Button::new("Далее")).clicked() {
+                if ui.add_enabled(doc.page + 1 < doc.pages, egui::Button::new("›")).on_hover_text("Следующая страница").clicked() {
                     result = Some(doc.turn(&self.office, ui.ctx(), doc.page + 1));
                 }
                 ui.separator();
@@ -1457,6 +1464,13 @@ fn column_selector(ui: &mut egui::Ui, id: impl std::hash::Hash, value: &mut Opti
     });
 }
 
+fn template_bar<R>(ui:&mut egui::Ui, compact:bool, content:impl FnOnce(&mut egui::Ui)->R)->R {
+    egui::Frame::new().fill(theme::SURFACE).stroke(egui::Stroke::new(1.0,theme::LINE))
+        .corner_radius(10).inner_margin(if compact {7} else {14}).show(ui, |ui| {
+            ui.set_min_width(ui.available_width()); content(ui)
+        }).inner
+}
+
 /// The full value is available in the menu and tooltip; the closed selector never widens a pane.
 fn bounded_column_selector(ui: &mut egui::Ui, id: impl std::hash::Hash, value: &mut Option<usize>, headers: &[String]) {
     let current = value.and_then(|column| headers.get(column)).map(String::as_str).unwrap_or("Выберите столбец").to_owned();
@@ -1728,8 +1742,9 @@ mod tests {
     fn populated_template_resizes_without_crushing_preview_or_toolbar() -> Result<()> {
         let folder=tempfile::tempdir()?;
         let ctx=EguiContext::default(); ctx.enable_accesskit();
-        let mut app=Mailer::with_mail(&ctx,mail_ui::Screen::with_delivery(mail::Delivery::open_at(folder.path().join("mail"))?)?)?;
+        // Font texture is initialized by with_mail; retain every delta from then on.
         let _=ctx.run(egui::RawInput{max_texture_side:Some(4096),..Default::default()}, |_|{});
+        let mut app=Mailer::with_mail(&ctx,mail_ui::Screen::with_delivery(mail::Delivery::open_at(folder.path().join("mail"))?)?)?;
         let path=folder.path().join("Демонстрационный диплом.docx");
         office::make_certificate_fixture(&path)?;
         let headers=vec!["Место".to_owned(),"Очень длинное наименование номинации конкурса".into(),"ФИО участника".into(),"Полное название образовательной организации".into(),"Фамилия имя отчество научного руководителя".into()];

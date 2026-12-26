@@ -46,12 +46,15 @@ try {
     }
     & cargo build --release @cargoOptions
 
-    $version = [regex]::Match((Get-Content -LiteralPath 'Cargo.toml' -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
-    if (!$version) { throw 'Cannot determine the application version' }
+    $packageVersion = [regex]::Match((Get-Content -LiteralPath 'Cargo.toml' -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+    if (!$packageVersion) { throw 'Cannot determine the application version' }
+    # Keep release tag v0.5 and archive folder 0.5 identical; Cargo requires three components.
+    $version = $packageVersion -replace '^(\d+\.\d+)\.0$', '$1'
     $dist = Join-Path $PSScriptRoot "dist/DocumentMailer-$version"
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
     Copy-Item -LiteralPath 'target/release/document-mailer.exe' -Destination $dist -Force
     Copy-Item -LiteralPath 'README.md' -Destination $dist -Force
+    Set-Content -LiteralPath (Join-Path $dist 'VERSION.txt') -Value $version -Encoding utf8NoBOM
 
     $gridSource = Join-Path $env:ProgramFiles 'ArtCraft/GridCraft'
     if (!(Test-Path -LiteralPath (Join-Path $gridSource 'gridcraft-cli.exe'))) {
