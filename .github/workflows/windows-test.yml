@@ -1,5 +1,14 @@
 name: Windows tests and portable build
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.ps1'
+      - 'licenses/**'
+      - '.github/workflows/windows-test.yml'
   workflow_dispatch:
     inputs:
       source_ref:
@@ -18,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
       - name: Install Rust
         shell: pwsh
@@ -52,3 +61,71 @@ jobs:
           name: DocumentMailer-win-x64-${{ github.run_id }}
           path: dist/DocumentMailer-win-x64.zip
           if-no-files-found: error
+
+  publish:
+    # A release commit is an explicit request to publish, not every push to main.
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SOURCE_SHA: ${{ github.sha }}
+      COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DocumentMailer-win-x64-${{ github.run_id }}
+          path: portable
+      - name: Validate archive and publish release
+        shell: bash
+        run: |
+          set -euo pipefail
+          first_line=$(printf '%s\n' "$COMMIT_MESSAGE" | head -n 1)
+          [[ "$first_line" =~ ^Release\ (v[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]] || exit 1
+          tag="${BASH_REMATCH[1]}"
+          zip="DocumentMailer-$tag-win-x64-portable.zip"
+          cp portable/DocumentMailer-win-x64.zip "$zip"
+          unzip -tq "$zip"
+          unzip -Z1 "$zip" > entries.txt
+          grep -Eq '(^|/)document-mailer\.exe$' entries.txt
+          grep -Eq '(^|/)engines/GridCraft/gridcraft-cli\.exe$' entries.txt
+          grep -Eq '(^|/)licenses/WordCraft/' entries.txt
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            [[ "$(gh api "repos/$REPO/git/ref/tags/$tag" --jq .object.sha)" == "$SOURCE_SHA" ]]
+            if ! gh release view "$tag" --repo "$REPO" --json assets --jq '.assets[].name' | grep -Fx "$zip"; then
+              gh release upload "$tag" "$zip" --repo "$REPO"
+            fi
+          else
+            if gh api "repos/$REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+              [[ "$(gh api "repos/$REPO/git/ref/tags/$tag" --jq .object.sha)" == "$SOURCE_SHA" ]]
+            fi
+            gh release create "$tag" "$zip" --repo "$REPO" --target "$SOURCE_SHA" --title "$tag" --notes "Windows x64 portable build; all Windows tests passed. Extract the ZIP and open document-mailer.exe."
+          fi
+          gh release view "$tag" --repo "$REPO" --json url,assets
+      - name: Attach preserved v0.1 portable build if available
+        if: github.event.head_commit.message == 'Release v0.2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(gh run view 51859935961 --repo "$REPO" --json conclusion --jq .conclusion)" != "success" ]]; then
+            echo "Baseline v0.1 build is not yet successful; leave its immutable tag untouched."
+            exit 0
+          fi
+          [[ "$(gh api "repos/$REPO/git/ref/tags/v0.1" --jq .object.sha)" == "485abca80e0cfb15e86f6667bd333cc73d0c94b3" ]]
+          zip=DocumentMailer-v0.1-win-x64-portable.zip
+          if gh release view v0.1 --repo "$REPO" --json assets --jq '.assets[].name' | grep -Fx "$zip"; then
+            exit 0
+          fi
+          gh run download 51859935961 --repo "$REPO" --name DocumentMailer-win-x64-51859935961 --dir baseline
+          cp baseline/DocumentMailer-win-x64.zip "$zip"
+          unzip -tq "$zip"
+          unzip -Z1 "$zip" > baseline-entries.txt
+          grep -Eq '(^|/)document-mailer\.exe$' baseline-entries.txt
+          grep -Eq '(^|/)engines/GridCraft/gridcraft-cli\.exe$' baseline-entries.txt
+          grep -Eq '(^|/)licenses/WordCraft/' baseline-entries.txt
+          gh release upload v0.1 "$zip" --repo "$REPO"
+          gh release view v0.1 --repo "$REPO" --json url,assets
