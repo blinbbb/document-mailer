@@ -331,16 +331,13 @@ impl Screen {
         let total = self.review_count();
         // Header and list have their own bounded UI; the document uses all remaining pixels.
         egui::TopBottomPanel::top("review_header").frame(egui::Frame::new().fill(theme::CANVAS)
-            .inner_margin(egui::Margin::symmetric(0, 7))).show_inside(ui, |ui| {
+            .inner_margin(egui::Margin::symmetric(0, 4))).show_inside(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.heading("Проверка вложений");
-                    ui.label(egui::RichText::new("Проверьте документ целиком, исправьте при необходимости и подтвердите.").color(theme::MUTED));
-                });
+                ui.label(egui::RichText::new("Проверка вложений").size(23.0).strong());
+                if total > 0 { ui.label(egui::RichText::new(format!("Осталось {total}")).color(theme::AMBER)); }
+                else { ui.label(egui::RichText::new("Проверено").color(theme::GREEN)); }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if theme::primary(ui, total == 0, "К отправке →").clicked() { go_send = true; }
-                    if total > 0 { theme::status(ui, &format!("Осталось {total}"), theme::AMBER, theme::AMBER_BG); }
-                    else { theme::status(ui, "Проверено", theme::GREEN, theme::GREEN_BG); }
                 });
             });
             ui.horizontal_wrapped(|ui| {
@@ -394,8 +391,10 @@ impl Screen {
             egui::SidePanel::left("review_list").resizable(true).default_width(296.0)
                 .width_range(235.0..=(ui.available_width() * 0.42).max(235.0).min(430.0))
                 .frame(theme::panel_frame(theme::SURFACE)).show_inside(ui, |ui| {
-                ui.heading("Вложения");
-                ui.label(egui::RichText::new(format!("{} из {} файлов", visible.len(), files.len())).small().color(theme::MUTED));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Вложения").size(19.0).strong());
+                    ui.label(egui::RichText::new(format!("{} / {}", visible.len(), files.len())).small().color(theme::MUTED));
+                });
                 ui.add(egui::TextEdit::singleline(&mut self.review_query).hint_text("Поиск по имени, пакету, строке").desired_width(f32::INFINITY));
                 ui.separator();
                 egui::ScrollArea::vertical().id_salt("review_file_list").auto_shrink([false, false]).show(ui, |ui| {
@@ -425,12 +424,13 @@ impl Screen {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::DESK)).show_inside(ui, |ui| {
             if let Some(file) = files.iter().find(|file| Some(file.id) == self.review_selected) {
-                egui::TopBottomPanel::top("review_details").frame(theme::panel_frame(theme::SURFACE)).show_inside(ui, |ui| {
+                egui::TopBottomPanel::top("review_details").frame(egui::Frame::new().fill(theme::SURFACE)
+                    .stroke(egui::Stroke::new(1.0, theme::LINE)).inner_margin(egui::Margin::symmetric(12, 6))).show_inside(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new(file.pdf.file_name().unwrap_or_default().to_string_lossy()).size(19.0).strong());
-                        theme::status(ui, &format!("Строка {}", file.row + 1), theme::MUTED, theme::SOFT);
+                        ui.label(egui::RichText::new(file.pdf.file_name().unwrap_or_default().to_string_lossy()).size(18.0).strong()).on_hover_text(&file.package);
+                        ui.label(egui::RichText::new(format!("Строка {}", file.row + 1)).small().color(theme::MUTED)).on_hover_text(&file.package);
                     });
-                    ui.label(egui::RichText::new(&file.package).small().color(theme::MUTED));
                     if !file.detail.is_empty() { ui.colored_label(theme::AMBER, &file.detail); }
                     if file.editing { ui.colored_label(theme::ERROR, "PDF устарел — обновите его перед подтверждением."); }
                     ui.horizontal_wrapped(|ui| {
@@ -532,8 +532,7 @@ impl Screen {
                 result = Some(std::process::Command::new("explorer.exe").arg(&run.folder)
                     .spawn().map(|_| String::new()).map_err(Into::into));
             }
-        });
-        ui.horizontal_wrapped(|ui| {
+            ui.separator();
             let label = ui.label("Тестовый адрес");
             ui.add(egui::TextEdit::singleline(&mut self.test_address).desired_width(220.0)).labelled_by(label.id);
             let reviewed = self.entries.iter().any(|entry| Some(entry.id) == self.selected && !matches!(entry.state.as_str(), "review" | "editing"));
@@ -552,7 +551,7 @@ impl Screen {
         let compact = ui.available_width() < 710.0 || !ui.available_height().is_finite();
         let query = self.queue_query.trim().to_lowercase();
         let mut list_panel = |ui: &mut egui::Ui| {
-            ui.heading("Очередь писем");
+            ui.label(egui::RichText::new("Очередь писем").size(20.0).strong());
             let height = if compact { 315.0 } else { ui.available_height().max(120.0) };
             egui::ScrollArea::vertical().id_salt("queue_entries").auto_shrink([false, false]).max_height(height).show(ui, |ui| {
                 for entry in self.entries.iter().filter(|entry| {
@@ -563,7 +562,9 @@ impl Screen {
                 }) {
                     let picked = Some(entry.id) == self.selected;
                     egui::Frame::new().fill(if picked { theme::PEACH } else { theme::SURFACE })
-                        .corner_radius(7).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                        .corner_radius(7).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 3.0;
                         ui.horizontal_wrapped(|ui| {
                             let label = format!("{} · {}", entry.letter.row + 1, entry.letter.recipients.join(", "));
                             if ui.add(egui::Button::new(egui::RichText::new(label).strong()).frame(false)).clicked() { self.selected = Some(entry.id); }
