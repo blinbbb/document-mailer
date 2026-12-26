@@ -1,19 +1,23 @@
 use eframe::egui::{self, Color32, CornerRadius, FontId, Frame, RichText, Stroke, TextStyle, Ui, vec2};
 use serde::{Deserialize, Serialize};
 
-pub const INK: Color32 = Color32::from_rgb(35, 38, 34);
-pub const MUTED: Color32 = Color32::from_rgb(87, 90, 83);
-pub const CANVAS: Color32 = Color32::from_rgb(244, 243, 240);
+pub const INK: Color32 = Color32::from_rgb(24, 35, 52);
+pub const MUTED: Color32 = Color32::from_rgb(78, 91, 112);
+pub const CANVAS: Color32 = Color32::from_rgb(239, 243, 248);
 pub const SURFACE: Color32 = Color32::WHITE;
-pub const SOFT: Color32 = Color32::from_rgb(249, 248, 246);
-pub const LINE: Color32 = Color32::from_rgb(222, 222, 214);
-pub const ACCENT: Color32 = Color32::from_rgb(175, 55, 27);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(149, 44, 21);
-pub const PEACH: Color32 = Color32::from_rgb(255, 233, 223);
-pub const GREEN: Color32 = Color32::from_rgb(27, 98, 64);
-pub const GREEN_BG: Color32 = Color32::from_rgb(225, 245, 231);
-pub const AMBER: Color32 = Color32::from_rgb(115, 68, 0);
-pub const AMBER_BG: Color32 = Color32::from_rgb(254, 241, 210);
+pub const SOFT: Color32 = Color32::from_rgb(245, 248, 252);
+pub const DESK: Color32 = Color32::from_rgb(220, 227, 237);
+pub const ERROR: Color32 = Color32::from_rgb(154, 37, 49);
+pub const ERROR_BG: Color32 = Color32::from_rgb(255, 232, 235);
+pub const NAV: Color32 = Color32::from_rgb(249, 251, 254);
+pub const LINE: Color32 = Color32::from_rgb(211, 220, 232);
+pub const ACCENT: Color32 = Color32::from_rgb(37, 75, 171);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(25, 55, 133);
+pub const PEACH: Color32 = Color32::from_rgb(224, 234, 255);
+pub const GREEN: Color32 = Color32::from_rgb(21, 100, 66);
+pub const GREEN_BG: Color32 = Color32::from_rgb(221, 246, 232);
+pub const AMBER: Color32 = Color32::from_rgb(128, 71, 8);
+pub const AMBER_BG: Color32 = Color32::from_rgb(255, 239, 208);
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Appearance {
@@ -33,14 +37,14 @@ impl Appearance {
         let inset = if self.high_contrast { Color32::from_gray(238) } else { SOFT };
         let line = if self.high_contrast { Color32::from_gray(105) } else { LINE };
         let text = if self.high_contrast { Color32::BLACK } else { INK };
-        style.text_styles.insert(TextStyle::Heading, FontId::proportional(27.0));
-        style.text_styles.insert(TextStyle::Body, FontId::proportional(15.0));
+        style.text_styles.insert(TextStyle::Heading, FontId::proportional(29.0));
+        style.text_styles.insert(TextStyle::Body, FontId::proportional(15.5));
         style.text_styles.insert(TextStyle::Button, FontId::proportional(14.5));
         style.text_styles.insert(TextStyle::Small, FontId::proportional(13.0));
         style.text_styles.insert(TextStyle::Monospace, FontId::monospace(14.0));
-        style.spacing.item_spacing = vec2(9.0, 9.0);
-        style.spacing.button_padding = vec2(13.0, 7.0);
-        style.spacing.interact_size = vec2(32.0, 34.0);
+        style.spacing.item_spacing = vec2(10.0, 8.0);
+        style.spacing.button_padding = vec2(13.0, 8.0);
+        style.spacing.interact_size = vec2(32.0, 36.0);
         style.spacing.indent = 21.0;
         style.spacing.slider_width = 140.0;
         style.spacing.text_edit_width = 260.0;
@@ -65,7 +69,7 @@ impl Appearance {
             &mut style.visuals.widgets.active,
             &mut style.visuals.widgets.open,
         ] {
-            widgets.corner_radius = CornerRadius::same(9);
+            widgets.corner_radius = CornerRadius::same(7);
             widgets.bg_fill = SURFACE;
             widgets.weak_bg_fill = SURFACE;
             widgets.fg_stroke = Stroke::new(1.0_f32, text);
@@ -94,8 +98,8 @@ pub fn card<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
 
 pub fn surface<R>(ui: &mut Ui, color: Color32, content: impl FnOnce(&mut Ui) -> R) -> R {
     let line = ui.visuals().widgets.inactive.bg_stroke.color;
-    Frame::new().fill(color).stroke(Stroke::new(1.0_f32, line)).corner_radius(17)
-        .inner_margin(17).show(ui, |ui| {
+    Frame::new().fill(color).stroke(Stroke::new(1.0_f32, line)).corner_radius(11)
+        .inner_margin(14).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             content(ui)
         }).inner
@@ -113,17 +117,17 @@ pub fn primary(ui: &mut Ui, enabled: bool, label: impl Into<egui::WidgetText>) -
         visuals.active.weak_bg_fill = ACCENT_HOVER;
         visuals.active.fg_stroke = Stroke::new(1.0_f32, SURFACE);
         visuals.active.bg_stroke = Stroke::new(2.0_f32, INK);
-        ui.add_enabled(enabled, egui::Button::new(label).corner_radius(11))
+        ui.add_enabled(enabled, egui::Button::new(label).corner_radius(7))
     }).inner
 }
 
 pub fn tab(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
     ui.scope(|ui| {
         let visuals = &mut ui.style_mut().visuals;
-        visuals.selection.bg_fill = INK;
+        visuals.selection.bg_fill = ACCENT;
         visuals.selection.stroke = Stroke::new(1.0_f32, SURFACE);
         let text = if selected { RichText::new(label).color(SURFACE).strong() } else { RichText::new(label) };
-        let clicked = ui.add(egui::Button::new(text).selected(selected).corner_radius(12));
+        let clicked = ui.add(egui::Button::new(text).selected(selected).corner_radius(7));
         clicked.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, label));
         if clicked.has_focus() {
             ui.painter().rect_stroke(clicked.rect.expand(2.0), 13, Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Outside);
@@ -133,8 +137,28 @@ pub fn tab(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
 }
 
 pub fn status(ui: &mut Ui, label: &str, foreground: Color32, background: Color32) {
-    Frame::new().fill(background).corner_radius(12).inner_margin(egui::Margin::symmetric(10, 4))
+    Frame::new().fill(background).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| ui.label(RichText::new(label).strong().color(foreground)));
+}
+
+/// A panel with a finite viewport. The child scroll areas own their scrolling.
+pub fn panel_frame(color: Color32) -> Frame {
+    Frame::new().fill(color).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(egui::Margin::same(14))
+}
+
+/// Filled navigation row with a generous hit target and a distinct selected state.
+pub fn navigation_row(ui: &mut Ui, selected: bool, label: &str, detail: &str) -> egui::Response {
+    let width = ui.available_width().max(80.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 52.0), egui::Sense::click());
+    let fill = if selected { PEACH } else if response.hovered() { SOFT } else { NAV };
+    ui.painter().rect_filled(rect, 7, fill);
+    if selected { ui.painter().rect_filled(egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 7.0), vec2(3.0, 38.0)), 1, ACCENT); }
+    let fg = if selected { ACCENT } else { INK };
+    ui.painter().text(rect.left_top() + vec2(13.0, 10.0), egui::Align2::LEFT_TOP, label, FontId::proportional(16.0), fg);
+    ui.painter().text(rect.left_top() + vec2(13.0, 32.0), egui::Align2::LEFT_TOP, detail, FontId::proportional(12.0), MUTED);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), selected, label));
+    if response.has_focus() { ui.painter().rect_stroke(rect, 7, Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Inside); }
+    response
 }
 
 pub fn empty<R>(ui: &mut Ui, title: &str, detail: &str, action: impl FnOnce(&mut Ui) -> R) -> R {

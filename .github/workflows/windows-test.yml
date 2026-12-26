@@ -50,13 +50,23 @@ jobs:
           Copy-Item "$src/*" $dest -Force
           & "$dest/gridcraft-cli.exe" --version
           $dest | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Run Windows tests
+      - name: Run Windows tests and capture interface fixtures
         shell: pwsh
-        run: cargo test --locked
+        run: |
+          $env:DOCUMENT_MAILER_UI_SNAPSHOT_DIR = Join-Path $PWD 'ui-snapshots'
+          cargo test --locked
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: DocumentMailer-UI-previews-${{ github.run_id }}
+          path: ui-snapshots/*.png
+          if-no-files-found: ignore
       - name: Build Windows portable archive
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release v')
         shell: pwsh
         run: ./build.ps1 -ZipOnly
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release v')
         with:
           name: DocumentMailer-win-x64-${{ github.run_id }}
           path: dist/DocumentMailer-win-x64.zip
