@@ -1,4 +1,4 @@
-use crate::{batch, mail::{self, Delivery, Draft, Entry, Run}, office::{self, Office}, theme, vault::{self, Profile}};
+use crate::{batch, doc_editor::{DocEditor, EditorAction}, pdf_preview::PdfPreview, mail::{self, Delivery, Draft, Entry, Run}, office::Office, theme, vault::{self, Profile}};
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use std::{sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc}, time::Duration};
@@ -39,6 +39,10 @@ pub struct Screen {
     choices: Option<Vec<(String, String)>>,
     confirmed_profile: Option<String>,
     approval_selection: Option<Vec<i64>>,
+    review_selected: Option<i64>,
+    review_show_ready: bool,
+    pdf_preview: PdfPreview,
+    editor: Option<(i64, String, std::path::PathBuf, DocEditor)>,
     worker: Option<(Arc<AtomicBool>, mpsc::Receiver<Result<String>>)>,
 }
 
@@ -60,6 +64,7 @@ impl Screen {
             master: Zeroizing::default(), confirm_master: Zeroizing::default(), action: None,
             runs, active, entries, selected, test_address: String::new(), retry_unknown: None, worker: None,
             choices: None, confirmed_profile: None, approval_selection: None,
+            review_selected: None, review_show_ready: false, pdf_preview: PdfPreview::default(), editor: None,
         })
     }
 
@@ -96,7 +101,7 @@ impl Screen {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.action.is_some() || self.choices.is_some() || self.retry_unknown.is_some() || self.approval_selection.is_some()
+        self.action.is_some() || self.choices.is_some() || self.retry_unknown.is_some() || self.approval_selection.is_some() || self.editor.is_some()
     }
 
     pub fn profile_confirmed(&self, draft: &Draft) -> bool {
@@ -158,7 +163,8 @@ impl Screen {
             });
         }
         let dialog = self.dialogs(ui, draft);
-        (prepare, review, dialog.or(result))
+        let edited = self.editor_dialog(ui, &Office::discover());
+        (prepare, review, edited.or(dialog).or(result))
     }
 
     pub fn draft_ui(&mut self, ui: &mut egui::Ui, draft: &mut Draft, headers: &[String]) -> Option<Result<String>> {
@@ -310,12 +316,14 @@ impl Screen {
     }
 
     pub fn review_count(&self) -> usize {
-        self.entries.iter().filter(|entry| matches!(entry.state.as_str(), "review" | "editing")).count()
+        self.delivery.review_files().map(|files| files.len()).unwrap_or_else(|_|
+            self.entries.iter().filter(|entry| matches!(entry.state.as_str(), "review" | "editing")).count())
     }
 
     pub fn review_ui(&mut self, ui: &mut egui::Ui, office: &Office) -> Option<Result<String>> {
-        theme::page(ui, "Проверка PDF", "Откройте PDF и подтвердите, что текст помещается на странице.");
-        let files = match self.delivery.review_files() {
+        theme::page(ui, "Проверка вложений", "Выберите документ слева, проверьте фактический PDF справа. Исправления DOCX доступны здесь же.");
+        ui.checkbox(&mut self.review_show_ready, "Показывать также готовые к отправке и неотправленные вложения");
+        let files = match self.delivery.reviewable_files(self.review_show_ready) {
             Ok(files) => files,
             Err(error) => {
                 ui.label(format!("Не удалось загрузить список: {error:#}"));
@@ -324,49 +332,74 @@ impl Screen {
         };
         if files.is_empty() {
             self.approval_selection = None;
-            theme::card(ui, |ui| { ui.label("Все вложения готовы. PDF на проверке нет."); });
+            self.review_selected = None;
+            self.pdf_preview.invalidate();
+            theme::card(ui, |ui| { ui.label("PDF на проверке нет. Включите показ готовых вложений, чтобы проверить любой файл вручную."); });
             return None;
         }
         let mut result = None;
         let editable = self.worker.is_none();
-        let ready = files.iter().filter(|file| !file.editing).count();
+        let ready = files.iter().filter(|file| file.state == "review").count();
         theme::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(format!("Файлов на проверке: {}", files.len()));
                 if ui.add_enabled(editable && ready > 0, egui::Button::new("Отметить все PDF проверенными…")).clicked() {
-                    self.approval_selection = Some(files.iter().filter(|file| !file.editing).map(|file| file.id).collect());
+                    self.approval_selection = Some(files.iter().filter(|file| file.state == "review").map(|file| file.id).collect());
                 }
             });
         });
-        for file in &files {
-            ui.push_id(file.id, |ui| theme::card(ui, |ui| {
-                let display = file.pdf.file_name().unwrap_or_default().to_string_lossy();
-                ui.strong(display.as_ref());
-                ui.label(format!("{} · строка {}", file.package, file.row + 1));
-                ui.label(&file.detail);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Открыть PDF").clicked() {
-                        result = Some(std::process::Command::new("explorer.exe").arg(&file.pdf)
-                            .spawn().map(|_| String::new()).map_err(Into::into));
-                    }
-                    if ui.add_enabled(editable, egui::Button::new("Редактировать DOCX…")).clicked() {
-                        let state = if file.editing { "editing" } else { "review" };
-                        result = Some(self.edit_attachment(file.id, state, &file.pdf));
-                    }
-                    if ui.add_enabled(editable, egui::Button::new("Обновить PDF из DOCX")).clicked() {
-                        let state = if file.editing { "editing" } else { "review" };
-                        result = Some(batch::review_pdf(office, &file.pdf.with_extension("docx"), &file.pdf)
-                            .and_then(|_| self.delivery.refreshed_attachment(file.id, state))
-                            .and_then(|_| self.refresh())
-                            .map(|_| "PDF обновлён. Откройте вложение и подтвердите проверку.".into()));
-                    }
-                    if theme::primary(ui, editable && !file.editing, "Всё в порядке").clicked() {
-                        result = Some(self.delivery.approve(file.id).and_then(|_| self.refresh())
-                            .map(|_| "PDF проверен. Письмо готово к отправке.".into()));
-                    }
-                });
-            }));
+        if !files.iter().any(|file| Some(file.id) == self.review_selected) {
+            self.review_selected = files.first().map(|file| file.id);
         }
+        ui.horizontal_top(|ui| {
+            let list_width = (ui.available_width() * 0.30).clamp(170.0, 300.0);
+            ui.allocate_ui_with_layout(egui::vec2(list_width, 1.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                theme::card(ui, |ui| {
+                    ui.strong("Требуют проверки");
+                    egui::ScrollArea::vertical().id_salt("review_file_list").max_height(680.0).show(ui, |ui| {
+                        for file in &files {
+                            let label = file.pdf.file_name().unwrap_or_default().to_string_lossy();
+                            ui.selectable_value(&mut self.review_selected, Some(file.id), label.as_ref());
+                            ui.label(format!("Строка {} · {}", file.row + 1, match file.state.as_str() { "editing" => "DOCX изменён", "review" => "Ожидает проверки", "pending" => "Готово к отправке", _ => "Ошибка отправки" }));
+                            ui.separator();
+                        }
+                    });
+                });
+            });
+            ui.vertical(|ui| {
+                if let Some(file) = files.iter().find(|file| Some(file.id) == self.review_selected) {
+                    theme::card(ui, |ui| {
+                        ui.strong(file.pdf.file_name().unwrap_or_default().to_string_lossy().as_ref());
+                        ui.label(format!("{} · строка {}", file.package, file.row + 1));
+                        ui.colored_label(theme::AMBER, &file.detail);
+                        ui.horizontal_wrapped(|ui| {
+                            if theme::primary(ui, editable && file.state == "review", "Всё в порядке").clicked() {
+                                result = Some(self.delivery.approve(file.id).and_then(|_| self.refresh())
+                                    .map(|_| "PDF проверен. Письмо готово к отправке.".into()));
+                            }
+                            if ui.add_enabled(editable, egui::Button::new("Исправить DOCX здесь")).clicked() {
+                                result = Some(self.edit_attachment(file.id, &file.state, &file.pdf));
+                            }
+                            if ui.add_enabled(editable, egui::Button::new("Обновить PDF из DOCX")).clicked() {
+                                let state = &file.state;
+                                let update = self.delivery.require_review(file.id, state)
+                                    .and_then(|_| batch::review_pdf(office, &file.pdf.with_extension("docx"), &file.pdf))
+                                    .and_then(|_| self.delivery.refreshed_attachment(file.id, "editing"))
+                                    .and_then(|_| self.refresh());
+                                self.pdf_preview.invalidate();
+                                result = Some(update.map(|_| "PDF обновлён. Проверьте вложение ещё раз.".into()));
+                            }
+                            if ui.button("Открыть PDF отдельно").clicked() {
+                                result = Some(std::process::Command::new("explorer.exe").arg(&file.pdf)
+                                    .spawn().map(|_| String::new()).map_err(Into::into));
+                            }
+                        });
+                        if file.editing { ui.colored_label(theme::ACCENT, "PDF может быть устаревшим. Обновите его из DOCX до подтверждения."); }
+                        self.pdf_preview.show(ui, &file.pdf);
+                    });
+                }
+            });
+        });
         if let Some(ids) = &self.approval_selection {
             let count = ids.len();
             let mut accept = false;
@@ -389,14 +422,31 @@ impl Screen {
             }
             if accept || close { self.approval_selection = None; }
         }
-        result
+        self.editor_dialog(ui, office).or(result)
     }
 
     fn edit_attachment(&mut self, id: i64, state: &str, pdf: &std::path::Path) -> Result<String> {
-        office::open_docx(&pdf.with_extension("docx"))?;
-        self.delivery.require_review(id, state)?;
-        self.refresh()?;
-        Ok("Сохраните DOCX в редакторе и обновите PDF во вкладке «Проверка».".into())
+        let editor = DocEditor::open(&pdf.with_extension("docx"))?;
+        self.editor = Some((id, state.to_owned(), pdf.to_owned(), editor));
+        Ok("Правки сохраняются только после подтверждения в редакторе.".into())
+    }
+
+    fn editor_dialog(&mut self, ui: &egui::Ui, office: &Office) -> Option<Result<String>> {
+        let (id, state, pdf, editor) = self.editor.as_mut()?;
+        match editor.show(ui.ctx())? {
+            EditorAction::Cancel => { self.editor = None; Some(Ok("Редактор закрыт без изменений".into())) }
+            EditorAction::Save => {
+                if let Err(error) = self.delivery.require_review(*id, state) { return Some(Err(error)); }
+                *state = "editing".into();
+                if let Err(error) = editor.save() { return Some(Err(error)); }
+                let result = batch::review_pdf(office, &pdf.with_extension("docx"), pdf)
+                    .and_then(|_| self.delivery.refreshed_attachment(*id, "editing"));
+                self.editor = None;
+                self.pdf_preview.invalidate();
+                let refresh = self.refresh();
+                Some(result.and(refresh).map(|_| "DOCX сохранён, PDF обновлён. Проверьте результат перед отправкой.".into()))
+            }
+        }
     }
 
     fn queue(&mut self, ui: &mut egui::Ui) -> Option<Result<String>> {

@@ -1,4 +1,4 @@
-use crate::{batch::{self, Condition, Rule, Template}, mail::{self, Draft}, mail_ui, office::{self, Office, Sheet}, project, theme, vault};
+use crate::{doc_editor::{DocEditor, EditorAction}, batch::{self, Condition, Rule, Template}, mail::{self, Draft}, mail_ui, office::{self, Office, Sheet}, project, theme, vault};
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, ColorImage, Context as EguiContext, RichText, TextureHandle};
 use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::mpsc};
@@ -195,10 +195,10 @@ fn texture(ctx: &EguiContext, data: &[u8]) -> Result<TextureHandle> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab { Profile, Data, Templates, Output, Review, Mail }
+enum Tab { Data, Templates, Output, Review, Mail, Profile }
 
 impl Tab {
-    const ALL: [Self; 6] = [Self::Profile, Self::Data, Self::Templates, Self::Output, Self::Review, Self::Mail];
+    const ALL: [Self; 6] = [Self::Data, Self::Templates, Self::Output, Self::Review, Self::Mail, Self::Profile];
 
     fn label(self) -> &'static str {
         match self {
@@ -236,6 +236,7 @@ pub struct Mailer {
     book: Option<Book>,
     docs: [Option<Doc>; 2],
     active_doc: usize,
+    template_editor: Option<(usize, DocEditor)>,
     column: Option<usize>,
     old_text: String,
     document_text: String,
@@ -275,8 +276,8 @@ impl Mailer {
             .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         appearance.apply(ctx);
         Ok(Self {
-            office: Office::discover(), workspace: tempfile::tempdir()?, tab: Tab::Profile, book: None,
-            docs: [None, None], active_doc: 0, column: None, old_text: String::new(),
+            office: Office::discover(), workspace: tempfile::tempdir()?, tab: Tab::Data, book: None,
+            docs: [None, None], active_doc: 0, template_editor: None, column: None, old_text: String::new(),
             document_text: String::new(),
             find: String::new(), replace: String::new(), rule_column: None, condition: Condition::Filled,
             expected: String::new(), filename_column: None, status: String::new(), error: false,
@@ -439,13 +440,15 @@ impl Mailer {
     fn data(&mut self, ui: &mut egui::Ui) {
         let detail = self.book.as_ref().and_then(|book| book.path.file_name())
             .map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "Данные для документов и писем".into());
-        theme::page(ui, "Таблица получателей", detail);
+        theme::page(ui, "1. Таблица получателей", detail);
         if self.book.is_none() {
-            if theme::empty(ui, "Загрузите список получателей",
-                "Вы сможете выбрать лист, исправить данные и сохранить отдельную копию Excel.",
-                |ui| theme::primary(ui, true, "Открыть XLSX…").clicked()) {
-                self.choose_book();
-            }
+            theme::empty(ui, "Начните с таблицы или готового проекта",
+                "Выберите Excel с данными, затем настройте шаблон и сформируйте документы.", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if theme::primary(ui, true, "Открыть XLSX…").clicked() { self.choose_book(); }
+                    if ui.button("Открыть проект .mailer…").clicked() { self.choose_project(ui.ctx()); }
+                });
+            });
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -598,7 +601,7 @@ impl Mailer {
     }
 
     fn templates(&mut self, ui: &mut egui::Ui) {
-        theme::page(ui, "Шаблоны документов", "Поля, текст и предпросмотр страниц DOCX");
+        theme::page(ui, "2. Шаблоны документов", "Поля, текст и предпросмотр страниц DOCX");
         let mut result = None;
         let mut selection_result = None;
         theme::card(ui, |ui| ui.horizontal_wrapped(|ui| {
@@ -624,7 +627,24 @@ impl Mailer {
         theme::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&doc.title).strong());
-                if ui.button("Открыть DOCX для правки…").clicked() {
+                if theme::primary(ui, true, "Редактировать DOCX здесь").clicked() {
+                    match DocEditor::open(&doc.template.document) {
+                        Ok(mut editor) => {
+                            let mut used: std::collections::BTreeSet<String> = doc.template.fields.keys().chain(doc.editor_fields.keys()).cloned().collect();
+                            let fields = headers.iter().enumerate().map(|(column, header)| {
+                                let mut tag = available_tag(doc, column, header);
+                                while !used.insert(tag.clone()) {
+                                    tag = format!("{{{{{} · столбец {}}}}}", tag.trim_matches(['{', '}']), column + 1);
+                                }
+                                (header.clone(), tag, column)
+                            }).collect();
+                            editor.set_fields(fields);
+                            self.template_editor = Some((self.active_doc, editor));
+                        },
+                        Err(error) => result = Some(Err(error)),
+                    }
+                }
+                if ui.button("Внешний редактор…").clicked() {
                     result = Some(doc.open_editor(self.workspace.path()));
                 }
                 if ui.add_enabled(doc.editor_draft.is_some(), egui::Button::new("Загрузить сохранённые правки")).clicked() {
@@ -768,10 +788,32 @@ impl Mailer {
         });
         if let Some(result) = result { self.report(result, "Шаблон обновлён"); }
         if let Some(result) = selection_result { self.report(result, "Текст выделен"); }
+        if let Some((slot, editor)) = &mut self.template_editor {
+            match editor.show(ui.ctx()) {
+                Some(EditorAction::Cancel) => self.template_editor = None,
+                Some(EditorAction::Save) => {
+                    let saved = editor.save().and_then(|_| {
+                        let old = self.docs[*slot].as_ref().context("Шаблон закрыт")?;
+                        let mut updated = Doc::open(&self.office, ui.ctx(), old.template.document.clone())?;
+                        updated.title.clone_from(&old.title);
+                        updated.revision = old.revision;
+                        for (tag, column) in &mut updated.template.fields {
+                            *column = editor.bindings().get(tag).copied()
+                                .or_else(|| old.template.fields.get(tag).copied().flatten());
+                        }
+                        self.docs[*slot] = Some(updated);
+                        Ok(())
+                    });
+                    if saved.is_ok() { self.template_editor = None; self.preview = None; }
+                    self.report(saved, "Шаблон сохранён. Проверьте привязки новых полей.");
+                }
+                None => {}
+            }
+        }
     }
 
     fn output(&mut self, ui: &mut egui::Ui) {
-        theme::page(ui, "Подготовка документов", "Проверьте подстановку и сохраните пакет DOCX и PDF");
+        theme::page(ui, "3. Подготовка документов", "Проверьте подстановку и сохраните пакет DOCX и PDF");
         let mail_ready = self.mail.profile_confirmed(&self.draft);
         let Some(book) = &self.book else {
             if theme::empty(ui, "Для подготовки нужен XLSX", "Загрузите данные, чтобы сформировать документы.",
@@ -1054,7 +1096,7 @@ impl eframe::App for Mailer {
                         match self.mail.select_run(id) {
                             Ok(()) => {
                                 let review = self.mail.review_count();
-                                if !self.mail.modal_open() {
+                                if !self.mail.modal_open() && self.template_editor.is_none() {
                                     self.tab = if review > 0 { Tab::Review } else { Tab::Mail };
                                 }
                                 self.report(Ok(()), &format!("Файлов подготовлено: {}. PDF на проверке: {review}.", generated.count));
@@ -1083,7 +1125,7 @@ impl eframe::App for Mailer {
 
 impl Mailer {
     fn draw(&mut self, ctx: &EguiContext) {
-        if !self.mail.modal_open() {
+        if !self.mail.modal_open() && self.template_editor.is_none() {
             for (index, key) in [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6]
                 .into_iter().enumerate() {
                 if ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, key)) {
@@ -1353,7 +1395,7 @@ mod tests {
             }
             let input = egui::RawInput {
                 screen_rect: Some(rect), modifiers: egui::Modifiers::ALT,
-                events: vec![egui::Event::Key { key: egui::Key::Num4, physical_key: None,
+                events: vec![egui::Event::Key { key: egui::Key::Num3, physical_key: None,
                     pressed: true, repeat: false, modifiers: egui::Modifiers::ALT }],
                 ..Default::default()
             };
@@ -1433,7 +1475,7 @@ mod tests {
         let ctx = EguiContext::default();
         ctx.enable_accesskit();
         let mut app = Mailer::with_mail(&ctx, mail_ui::Screen::with_delivery(delivery)?)?;
-        assert!(app.tab == Tab::Profile);
+        assert!(app.tab == Tab::Data);
         assert!(app.start(&ctx, directory.path().to_owned(), None, GenerationMode::PrepareMail)
             .unwrap_err().to_string().contains("почтовый профиль"));
         app.tab = Tab::Review;

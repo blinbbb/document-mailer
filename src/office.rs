@@ -186,7 +186,7 @@ impl Office {
     }
 }
 
-fn open_word(path: &Path) -> Result<Session> {
+pub(crate) fn open_word(path: &Path) -> Result<Session> {
     let document = io::open_path(path).map_err(anyhow::Error::msg)
         .with_context(|| format!("Не удалось открыть DOCX {}", path.display()))?;
     let mut session = Session::new(document);
@@ -194,11 +194,11 @@ fn open_word(path: &Path) -> Result<Session> {
     Ok(session)
 }
 
-fn word_command(session: &mut Session, id: &str, params: &Value) -> Result<Value> {
+pub(crate) fn word_command(session: &mut Session, id: &str, params: &Value) -> Result<Value> {
     session.run(id, params).map_err(|error| anyhow::anyhow!("{id}: {error}"))
 }
 
-fn render_word_page(session: &mut Session, page: usize) -> Result<Vec<u8>> {
+pub(crate) fn render_word_page(session: &mut Session, page: usize) -> Result<Vec<u8>> {
     let temp = tempfile::tempdir()?;
     let png = temp.path().join("page.png");
     word_command(session, "file.exportPng", &json!({
