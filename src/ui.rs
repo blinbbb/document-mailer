@@ -1,4 +1,4 @@
-use crate::{doc_editor::{DocEditor, EditorAction}, batch::{self, Condition, Rule, Template}, mail::{self, Draft}, mail_ui, office::{self, Office, Sheet}, project, theme, vault};
+use crate::{doc_editor::{DocEditor, EditorAction, DocumentZoom}, batch::{self, Condition, Rule, Template}, mail::{self, Draft}, mail_ui, office::{self, Office, Sheet}, project, theme, vault};
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, ColorImage, Context as EguiContext, RichText, TextureHandle};
 use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::mpsc};
@@ -68,6 +68,9 @@ struct Doc {
     pages: usize,
     page: usize,
     revision: usize,
+    zoom: DocumentZoom,
+    displayed_scale: f32,
+    marking_zone: bool,
     image: Option<TextureHandle>,
     point: Option<egui::Vec2>,
     drag: Option<(egui::Vec2, egui::Vec2)>,
@@ -82,8 +85,8 @@ impl Doc {
         let pages = office.pages(&path)?;
         let image = Some(page_texture(office, ctx, &path, 0)?);
         let title = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        Ok(Self { title, template: Template { document: path, fields }, pages, page: 0,
-            revision: 0, image, point: None, drag: None, selection: None,
+        Ok(Self { title, template: Template { document: path, fields, protected: Vec::new() }, pages, page: 0,
+            revision: 0, zoom:DocumentZoom::default(), displayed_scale:1.0, marking_zone:false, image, point: None, drag: None, selection: None,
             editor_draft: None, editor_fields: BTreeMap::new() })
     }
 
@@ -129,6 +132,7 @@ impl Doc {
                 .or_else(|| self.template.fields.get(tag).copied().flatten());
         }
         updated.revision = self.revision;
+        updated.template.protected.clone_from(&self.template.protected);
         *self = updated;
         Ok(())
     }
@@ -173,7 +177,7 @@ impl Doc {
         let pages = office.pages(&next)?;
         let page = self.page.min(pages.saturating_sub(1));
         let image = page_texture(office, ctx, &next, page)?;
-        self.template = Template { document: next, fields };
+        self.template = Template { document: next, fields, protected: self.template.protected.clone() };
         self.revision += 1;
         self.pages = pages;
         self.page = page;
@@ -254,6 +258,7 @@ pub struct Mailer {
     job: Option<mpsc::Receiver<Result<Generated>>>,
     last_output: Option<PathBuf>,
     preview: Option<(Doc, PathBuf)>,
+    preview_pdf: crate::pdf_preview::PdfPreview,
     project_path: Option<PathBuf>,
     draft: Draft,
     mail: mail_ui::Screen,
@@ -284,7 +289,7 @@ impl Mailer {
             document_text: String::new(),
             find: String::new(), replace: String::new(), data_query: String::new(), rule_column: None, condition: Condition::Filled,
             expected: String::new(), filename_column: None, output_mail: true, output_all: true, status: String::new(), error: false,
-            job: None, last_output: None, preview: None, project_path: None,
+            job: None, last_output: None, preview: None, preview_pdf: Default::default(), project_path: None,
             draft: Draft { delay: 12, delay_max: Some(22), ..Default::default() }, mail, appearance,
             warnings: Vec::new(),
         })
@@ -362,6 +367,7 @@ impl Mailer {
         let settings = project::Settings {
             version: 1, sheet: book.sheets[book.active].name.clone(), header: book.header,
             fields: std::array::from_fn(|i| self.docs[i].as_ref().map(|doc| doc.template.fields.clone())),
+            protected: std::array::from_fn(|i| self.docs[i].as_ref().map(|doc| doc.template.protected.clone()).unwrap_or_default()),
             rule_column: self.rule_column, condition: self.condition, expected: self.expected.clone(),
             filename_column: self.filename_column, mail: self.draft.clone(),
         };
@@ -391,6 +397,7 @@ impl Mailer {
                         *column = bindings.get(tag).copied().flatten().filter(|value| *value < column_count);
                     }
                 }
+                doc.template.protected = opened.settings.protected[index].iter().copied().filter(|z| z.valid() && z.page < doc.pages).collect();
                 docs[index] = Some(doc);
             }
         }
@@ -620,7 +627,7 @@ impl Mailer {
     }
 
     fn templates(&mut self, ui: &mut egui::Ui) {
-        theme::page(ui, "2. Шаблоны документов", "Поля, текст и предпросмотр страниц DOCX");
+        ui.label(RichText::new("2. Шаблоны документов").size(23.0).strong());
         let mut result = None;
         let mut selection_result = None;
         theme::card(ui, |ui| ui.horizontal_wrapped(|ui| {
@@ -690,6 +697,19 @@ impl Mailer {
                     });
                 }
             });
+            controls.separator();
+            controls.strong("Контроль вёрстки");
+            if theme::tab(controls,doc.marking_zone,"Отметить защищённую область").on_hover_text("Выделите прямоугольник вокруг печати или линии. Текст не должен входить в эту область.").clicked() {
+                doc.marking_zone = !doc.marking_zone;
+                doc.clear_selection();
+            }
+            if doc.marking_zone { controls.colored_label(theme::AMBER,"Протяните рамку на странице. Esc — выход."); }
+            if !doc.template.protected.is_empty() {
+                controls.label(format!("Областей: {}",doc.template.protected.len()));
+                if controls.button("Удалить области этой страницы").clicked() {
+                    doc.template.protected.retain(|z|z.page!=doc.page);
+                }
+            } else { controls.label(RichText::new("Автопроверка рисунков и линий. При необходимости отметьте точную область.").small().color(theme::MUTED)); }
             controls.separator();
             if let Some((selection, _)) = &doc.selection {
                 controls.strong("Выделенный текст");
@@ -771,21 +791,25 @@ impl Mailer {
                 if ui.add_enabled(doc.page + 1 < doc.pages, egui::Button::new("Далее")).clicked() {
                     result = Some(doc.turn(&self.office, ui.ctx(), doc.page + 1));
                 }
+                ui.separator();
+                doc.zoom.toolbar(ui,doc.displayed_scale);
             });
+            if preview.input(|i|i.key_pressed(egui::Key::Escape)) { doc.marking_zone=false; doc.drag=None; }
             let viewport = preview.available_size();
             let height = if split { viewport.y.max(100.0) } else { preview.ctx().screen_rect().height() * 0.72 };
             egui::ScrollArea::both().id_salt("document").auto_shrink([false, false]).max_height(height).show(preview, |ui| {
                 if let Some(image) = doc.selection.as_ref().map(|(_, highlight)| highlight).or(doc.image.as_ref()) {
-                    let original = image.size_vec2();
-                    let scale = ((viewport.x - 32.0) / original.x).min((height - 24.0) / original.y).max(0.01);
+                    let original = image.size_vec2()/office::WORD_RENDER_SCALE;
+                    let scale = doc.zoom.scale(original,egui::vec2(viewport.x,height));
+                    doc.displayed_scale=scale;
                     let drawn = original * scale;
-                    let (surface, _) = ui.allocate_exact_size(egui::vec2(viewport.x, height).max(drawn + egui::vec2(16.0, 16.0)), egui::Sense::hover());
+                    let (surface, _) = ui.allocate_exact_size((egui::vec2(viewport.x, height)-egui::vec2(14.0,14.0)).max(drawn + egui::vec2(24.0,24.0)), egui::Sense::hover());
                     let page = egui::Rect::from_center_size(surface.center(), drawn);
                     ui.painter().rect_filled(page.translate(egui::vec2(0.0, 3.0)), 1, theme::LINE);
                     let response = ui.put(page, egui::Image::new(image).fit_to_exact_size(drawn)
                         .sense(egui::Sense::click_and_drag()).alt_text(format!("Страница {} шаблона {}. Выделите текст перетаскиванием. Для работы без мыши используйте поиск и замену текста.", doc.page + 1, doc.title)));
                     let locate = |pos: egui::Pos2| (response.rect.clamp(pos) - response.rect.min) / scale;
-                    if response.clicked() && let Some(mouse) = response.interact_pointer_pos() {
+                    if !doc.marking_zone && response.clicked() && let Some(mouse) = response.interact_pointer_pos() {
                         doc.clear_selection();
                         doc.point = Some(locate(mouse));
                     }
@@ -801,14 +825,23 @@ impl Mailer {
                         *end = locate(mouse);
                     }
                     if response.drag_stopped() && let Some((start, end)) = doc.drag.take() {
-                        selection_result = Some(doc.select(&self.office, ui.ctx(), start, end));
+                        if doc.marking_zone {
+                            let zone=office::Zone::new(doc.page,[start.x/original.x,start.y/original.y],[end.x/original.x,end.y/original.y]);
+                            if zone.valid() { doc.template.protected.push(zone); doc.marking_zone=false; }
+                        } else { selection_result = Some(doc.select(&self.office, ui.ctx(), start, end)); }
+                    }
+                    for z in doc.template.protected.iter().filter(|z|z.page==doc.page) {
+                        let rect=egui::Rect::from_min_max(response.rect.min+egui::vec2(z.x0*drawn.x,z.y0*drawn.y),
+                            response.rect.min+egui::vec2(z.x1*drawn.x,z.y1*drawn.y));
+                        ui.painter().rect_filled(rect,0.0,egui::Color32::from_rgba_unmultiplied(190,40,55,37));
+                        ui.painter().rect_stroke(rect,0.0,egui::Stroke::new(1.5,theme::ERROR),egui::StrokeKind::Inside);
                     }
                     if let Some((start, end)) = doc.drag {
                         let a = response.rect.min + start * scale;
                         let b = response.rect.min + end * scale;
                         let bounds = egui::Rect::from_two_pos(a, b).expand2(egui::vec2(0.0, 7.0));
                         ui.painter().rect_filled(bounds.intersect(response.rect), 2,
-                            egui::Color32::from_rgba_unmultiplied(255, 202, 53, 105));
+                            if doc.marking_zone { egui::Color32::from_rgba_unmultiplied(190,40,55,70) } else { egui::Color32::from_rgba_unmultiplied(255,202,53,105) });
                     }
                     if let Some(point) = doc.point {
                         let at = response.rect.min + point * scale;
@@ -824,15 +857,19 @@ impl Mailer {
         } else { theme::surface(ui, theme::DESK, |ui| draw_preview(ui)); }
         if let Some(result) = result { self.report(result, "Шаблон обновлён"); }
         if let Some(result) = selection_result { self.report(result, "Текст выделен"); }
+    }
+
+    fn template_editor_screen(&mut self, ctx: &EguiContext) {
         if let Some((slot, editor)) = &mut self.template_editor {
-            match editor.show(ui.ctx()) {
+            match editor.show(ctx) {
                 Some(EditorAction::Cancel) => self.template_editor = None,
                 Some(EditorAction::Save) => {
                     let saved = editor.save().and_then(|_| {
                         let old = self.docs[*slot].as_ref().context("Шаблон закрыт")?;
-                        let mut updated = Doc::open(&self.office, ui.ctx(), old.template.document.clone())?;
+                        let mut updated = Doc::open(&self.office, ctx, old.template.document.clone())?;
                         updated.title.clone_from(&old.title);
                         updated.revision = old.revision;
+                        updated.template.protected.clone_from(&old.template.protected);
                         for (tag, column) in &mut updated.template.fields {
                             *column = editor.bindings().get(tag).copied()
                                 .or_else(|| old.template.fields.get(tag).copied().flatten());
@@ -840,6 +877,7 @@ impl Mailer {
                         self.docs[*slot] = Some(updated);
                         Ok(())
                     });
+                    if let Err(error)=&saved { editor.set_error(error); }
                     if saved.is_ok() { self.template_editor = None; self.preview = None; }
                     self.report(saved, "Шаблон сохранён. Проверьте привязки новых полей.");
                 }
@@ -959,32 +997,27 @@ impl Mailer {
             self.report(result, "");
         }
         self.show_layout_warnings(ui);
-        if let Some((doc, pdf)) = &mut self.preview {
-            let mut action = None;
-            theme::surface(ui, theme::SOFT, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong(&doc.title);
-                if ui.add_enabled(doc.page > 0, egui::Button::new("Назад")).clicked() {
-                    action = Some(doc.turn(&self.office, ui.ctx(), doc.page - 1));
-                }
-                ui.label(format!("{} / {}", doc.page + 1, doc.pages));
-                if ui.add_enabled(doc.page + 1 < doc.pages, egui::Button::new("Далее")).clicked() {
-                    action = Some(doc.turn(&self.office, ui.ctx(), doc.page + 1));
-                }
-                if ui.button("Открыть PDF").clicked() {
-                    action = Some(std::process::Command::new("explorer.exe").arg(pdf)
-                        .spawn().map(|_| ()).map_err(Into::into));
+    }
+
+    fn row_preview_screen(&mut self, ctx:&EguiContext) {
+        let Some((doc,pdf)) = &self.preview else { return; };
+        let mut close=false;
+        let mut result=None;
+        egui::TopBottomPanel::top("row_preview_header").frame(theme::panel_frame(theme::SURFACE)).show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("← К подготовке документов").clicked() { close=true; }
+                ui.label(RichText::new("Предпросмотр строки").size(21.0).strong());
+                ui.label(&doc.title);
+                if ui.button("Открыть PDF на компьютере").clicked() {
+                    result=Some(std::process::Command::new("explorer.exe").arg(pdf).spawn().map(|_|()).map_err(Into::into));
                 }
             });
-            egui::ScrollArea::vertical().id_salt("filled_preview").show(ui, |ui| {
-                if let Some(image) = &doc.image {
-                    let size = image.size_vec2();
-                    ui.add(egui::Image::new(image).fit_to_exact_size(size * (ui.available_width() / size.x).min(1.0)));
-                }
-            });
-            });
-            if let Some(action) = action { self.report(action, ""); }
-        }
+            if let Some(warning)=self.warnings.first() { ui.colored_label(theme::AMBER,&warning.note); }
+        });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::DESK)).show(ctx, |ui| self.preview_pdf.show(ui,pdf));
+        if ctx.input(|i|i.key_pressed(egui::Key::Escape)) { close=true; }
+        if close { self.preview=None; self.preview_pdf.invalidate(); }
+        if let Some(result)=result { self.report(result,""); }
     }
 
     fn start(&mut self, ctx: &EguiContext, destination: PathBuf, selected: Option<usize>, mode: GenerationMode) -> Result<()> {
@@ -1055,7 +1088,7 @@ impl Mailer {
                     let before = if std::ptr::eq(template, &main) { &main_layout }
                         else { alternate_layout.as_ref().unwrap_or(&main_layout) };
                     let warning = match (before, office.page_layout(&docx)) {
-                        (Ok(before), Ok(after)) => batch::layout_warning(before, &after),
+                        (Ok(before), Ok(after)) => batch::layout_warning(before, &after, &template.protected),
                         _ => Some("Автоматическая проверка вёрстки недоступна. Проверьте вложение.".to_owned()),
                     };
                     if let Some(note) = &warning {
@@ -1124,6 +1157,13 @@ impl eframe::App for Mailer {
         if let Some(result) = self.mail.poll(ctx) {
             self.report_message(result);
         }
+        self.poll_generation(ctx);
+        self.draw(ctx);
+    }
+}
+
+impl Mailer {
+    fn poll_generation(&mut self, ctx:&EguiContext) {
         if let Some(job) = &self.job {
             match job.try_recv() {
                 Ok(Ok(generated)) => {
@@ -1165,12 +1205,15 @@ impl eframe::App for Mailer {
                 Err(mpsc::TryRecvError::Empty) => (),
             }
         }
-        self.draw(ctx);
     }
-}
 
-impl Mailer {
     fn draw(&mut self, ctx: &EguiContext) {
+        if self.template_editor.is_some() { self.template_editor_screen(ctx); return; }
+        if self.mail.editor_open() {
+            if let Some(result)=self.mail.editor_screen(ctx,&self.office) { self.report_message(result); }
+            return;
+        }
+        if self.preview.is_some() { self.row_preview_screen(ctx); return; }
         if !self.mail.modal_open() && self.template_editor.is_none() {
             for (index, key) in [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6]
                 .into_iter().enumerate() {
@@ -1365,7 +1408,7 @@ fn same_path(left: &Path, right: &Path) -> bool {
 
 fn copy_template(template: &Template, path: PathBuf) -> Result<Template> {
     std::fs::copy(&template.document, &path)?;
-    Ok(Template { document: path, fields: template.fields.clone() })
+    Ok(Template { document: path, fields: template.fields.clone(), protected: template.protected.clone() })
 }
 
 fn apply_field(doc: &mut Doc, office: &Office, ctx: &EguiContext, workspace: &Path,
@@ -1419,7 +1462,7 @@ mod tests {
         office::make_text_fixture(&source, "Ivan Petrov, Ivan Petrov")?;
         let [start_point, end_point] = office::text_fixture_points(&source, "Ivan Petrov")?;
         let doc = Doc::open_template(&app.office, &ctx, &source, app.workspace.path())?;
-        let width = doc.image.as_ref().unwrap().size_vec2().x;
+        let width = doc.image.as_ref().unwrap().size_vec2().x / office::WORD_RENDER_SCALE;
         app.docs[0] = Some(doc);
         app.tab = Tab::Templates;
         app.column = Some(0);
@@ -1628,6 +1671,100 @@ mod tests {
             }
         }
         ensure!(layout_errors.is_empty(), "{}", layout_errors.join("\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn actual_template_editor_and_row_preview_use_full_workspaces() -> Result<()> {
+        let directory=tempfile::tempdir()?;
+        let delivery=mail::Delivery::open_at(directory.path().join("mail"))?;
+        let ctx=EguiContext::default();
+        ctx.enable_accesskit();
+        let mut app=Mailer::with_mail(&ctx,mail_ui::Screen::with_delivery(delivery)?)?;
+        let source=directory.path().join("Демо.docx");
+        let workbook=directory.path().join("demo.xlsx");
+        office::make_certificate_fixture(&source)?;
+        office::make_book_fixture(&workbook)?;
+        app.book=Some(Book::open(&app.office,workbook)?);
+        app.docs[0]=Some(Doc::open_template(&app.office,&ctx,&source,app.workspace.path())?);
+        app.tab=Tab::Templates;
+        app.output_mail=false;
+        let size=[1920,1080];
+        let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(size[0] as f32,size[1] as f32));
+        let snapshot=std::env::var_os("DOCUMENT_MAILER_UI_SNAPSHOT_DIR").map(PathBuf::from);
+        let mut capture=crate::ui_snapshot::Capture::default();
+        fn frame(app:&mut Mailer,ctx:&EguiContext,screen:egui::Rect,capture:&mut crate::ui_snapshot::Capture,events:Vec<egui::Event>)->egui::FullOutput {
+            app.poll_generation(ctx);
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|app.draw(ctx));
+            capture.update(&output.textures_delta);
+            output
+        }
+        let bounds=|output:&egui::FullOutput,label:&str| -> Result<_> {
+            output.platform_output.accesskit_update.as_ref().and_then(|tree|tree.nodes.iter()
+                .find(|(_,n)|n.label().is_some_and(|text|text.starts_with(label))).and_then(|(_,n)|n.bounds()))
+                .with_context(||format!("Нет элемента {label}"))
+        };
+        let mut step=|app:&mut Mailer,cap:&mut crate::ui_snapshot::Capture,events|frame(app,&ctx,screen,cap,events);
+        let click=|app:&mut Mailer,cap:&mut crate::ui_snapshot::Capture,output:&egui::FullOutput,label:&str| -> Result<()> {
+            let b=bounds(output,label)?;
+            let pos=egui::pos2(((b.x0+b.x1)*0.5) as f32,((b.y0+b.y1)*0.5) as f32);
+            cap.free(&output.textures_delta);
+            let o=frame(app,&ctx,screen,cap,vec![egui::Event::PointerMoved(pos),pointer(pos,true)]);
+            cap.free(&o.textures_delta);
+            let o=frame(app,&ctx,screen,cap,vec![pointer(pos,false)]);
+            cap.free(&o.textures_delta); Ok(())
+        };
+        let o=step(&mut app,&mut capture,vec![]); capture.free(&o.textures_delta);
+        let o=step(&mut app,&mut capture,vec![]);
+        let page=bounds(&o,"Страница 1 шаблона")?;
+        assert!(page.x1-page.x0 >= 850.0,"Шаблон остался маленьким: {page:?}");
+        if let Some(dir)=&snapshot { capture.save(&ctx,&o,size,&dir.join("template-large.png"))?; }
+        click(&mut app,&mut capture,&o,"Отметить защищённую область")?;
+        let o=step(&mut app,&mut capture,vec![]);
+        let page=bounds(&o,"Страница 1 шаблона")?;
+        let pos=|x:f64,y:f64|egui::pos2((page.x0+(page.x1-page.x0)*x) as f32,(page.y0+(page.y1-page.y0)*y) as f32);
+        let start=pos(0.25,0.12); let end=pos(0.75,0.16);
+        capture.free(&o.textures_delta);
+        for events in [vec![egui::Event::PointerMoved(start),pointer(start,true)],vec![egui::Event::PointerMoved(end)],vec![pointer(end,false)]] {
+            let o=step(&mut app,&mut capture,events); capture.free(&o.textures_delta);
+        }
+        assert_eq!(app.docs[0].as_ref().unwrap().template.protected.len(),1,"Рамка не сохранилась");
+        let o=step(&mut app,&mut capture,vec![]);
+        if let Some(dir)=&snapshot { capture.save(&ctx,&o,size,&dir.join("protected-zone.png"))?; }
+        click(&mut app,&mut capture,&o,"Редактировать DOCX здесь")?;
+        assert!(app.template_editor.is_some(),"Кнопка не открыла редактор");
+        let o=step(&mut app,&mut capture,vec![]); capture.free(&o.textures_delta);
+        let o=step(&mut app,&mut capture,vec![]);
+        let page=bounds(&o,"Редактируемая страница DOCX")?;
+        assert!(page.x1-page.x0 >= 850.0,"Редактор остался маленьким: {page:?}");
+        if let Some(dir)=&snapshot { capture.save(&ctx,&o,size,&dir.join("editor-large.png"))?; }
+        click(&mut app,&mut capture,&o,"Целая страница")?;
+        let o=step(&mut app,&mut capture,vec![]);
+        let page=bounds(&o,"Редактируемая страница DOCX")?;
+        if let Some(dir)=&snapshot { capture.save(&ctx,&o,size,&dir.join("editor-fit-page.png"))?; }
+        assert!(page.y0>=0.0 && page.y1<=1081.0 && page.y1-page.y0>=650.0,"Страница редактора обрезана или слишком мала: {page:?}");
+        click(&mut app,&mut capture,&o,"← Закрыть")?;
+        assert!(app.template_editor.is_none(),"Редактор не закрылся");
+        app.tab=Tab::Output;
+        let o=step(&mut app,&mut capture,vec![]); capture.free(&o.textures_delta);
+        let o=step(&mut app,&mut capture,vec![]);
+        click(&mut app,&mut capture,&o,"Предпросмотр строки")?;
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        loop {
+            let o=step(&mut app,&mut capture,vec![]);
+            if app.preview.is_some() && app.preview_pdf.ready_for_snapshot() {
+                capture.free(&o.textures_delta); break;
+            }
+            capture.free(&o.textures_delta);
+            ensure!(std::time::Instant::now()<deadline,"Предпросмотр не открылся: {}",app.status);
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let o=step(&mut app,&mut capture,vec![]);
+        let page=bounds(&o,"Страница PDF-вложения")?;
+        if let Some(dir)=&snapshot { capture.save(&ctx,&o,size,&dir.join("row-preview.png"))?; }
+        assert!(page.y0>=0.0 && page.y1<=1081.0 && page.y1-page.y0>=800.0,"Предпросмотр строки обрезан: {page:?}");
+        click(&mut app,&mut capture,&o,"← К подготовке документов")?;
+        assert!(app.preview.is_none() && app.tab==Tab::Output);
         Ok(())
     }
 

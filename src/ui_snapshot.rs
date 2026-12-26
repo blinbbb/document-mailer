@@ -56,12 +56,21 @@ impl Capture {
                     let w0 = edge(b_pos, c_pos, p)/area; let w1 = edge(c_pos, a_pos, p)/area; let w2 = 1.0-w0-w1;
                     if w0 < -0.0001 || w1 < -0.0001 || w2 < -0.0001 { continue; }
                     let u = a.uv.x*w0+b.uv.x*w1+c.uv.x*w2; let v = a.uv.y*w0+b.uv.y*w1+c.uv.y*w2;
-                    let tx = ((u * texture.size[0] as f32).floor() as usize).min(texture.size[0]-1);
-                    let ty = ((v * texture.size[1] as f32).floor() as usize).min(texture.size[1]-1);
-                    let sample = texture.pixels[ty*texture.size[0]+tx].to_array();
+                    let tx=(u*texture.size[0] as f32-0.5).clamp(0.0,(texture.size[0]-1) as f32);
+                    let ty=(v*texture.size[1] as f32-0.5).clamp(0.0,(texture.size[1]-1) as f32);
+                    let (x0,y0)=(tx.floor() as usize,ty.floor() as usize);
+                    let (x1,y1)=((x0+1).min(texture.size[0]-1),(y0+1).min(texture.size[1]-1));
+                    let (fx,fy)=(tx.fract(),ty.fract());
+                    let texels=[texture.pixels[y0*texture.size[0]+x0].to_array(),
+                        texture.pixels[y0*texture.size[0]+x1].to_array(),
+                        texture.pixels[y1*texture.size[0]+x0].to_array(),
+                        texture.pixels[y1*texture.size[0]+x1].to_array()];
+                    let sample:[f32;4]=std::array::from_fn(|c|
+                        (texels[0][c] as f32*(1.0-fx)+texels[1][c] as f32*fx)*(1.0-fy)
+                        +(texels[2][c] as f32*(1.0-fx)+texels[3][c] as f32*fx)*fy);
                     let mut src = [0_f32; 4];
                     for channel in 0..4 {
-                        src[channel] = (colors[0][channel] as f32*w0 + colors[1][channel] as f32*w1 + colors[2][channel] as f32*w2) * sample[channel] as f32 / 255.0;
+                        src[channel] = (colors[0][channel] as f32*w0 + colors[1][channel] as f32*w1 + colors[2][channel] as f32*w2) * sample[channel] / 255.0;
                     }
                     let offset = (y as usize * size[0] as usize + x as usize)*4;
                     let inv = 1.0-src[3]/255.0;

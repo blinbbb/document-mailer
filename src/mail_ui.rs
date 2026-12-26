@@ -164,8 +164,7 @@ impl Screen {
             if let Some(update) = self.queue(ui) { result = Some(update); }
         }
         let dialog = self.dialogs(ui, draft);
-        let edited = self.editor_dialog(ui, &Office::discover());
-        (prepare, review, edited.or(dialog).or(result))
+        (prepare, review, dialog.or(result))
     }
 
     pub fn draft_ui(&mut self, ui: &mut egui::Ui, draft: &mut Draft, headers: &[String]) -> Option<Result<String>> {
@@ -441,6 +440,9 @@ impl Screen {
                         if ui.add_enabled(editable, egui::Button::new("Исправить DOCX")).clicked() {
                             result = Some(self.edit_attachment(file.id, &file.state, &file.pdf));
                         }
+                        if ui.add_enabled(editable, egui::Button::new("Открыть DOCX на ПК")).on_hover_text("Стандартный редактор Windows; отправка блокируется до обновления PDF").clicked() {
+                            result = Some(self.edit_external(file.id, &file.state, &file.pdf));
+                        }
                         if file.editing && ui.add_enabled(editable, egui::Button::new("Обновить PDF из DOCX")).clicked() {
                             let update = self.delivery.require_review(file.id, &file.state)
                                 .and_then(|_| batch::review_pdf(office, &file.pdf.with_extension("docx"), &file.pdf))
@@ -482,7 +484,7 @@ impl Screen {
             }
             if accept || close { self.approval_selection = None; }
         }
-        (go_send, self.editor_dialog(ui, office).or(result))
+        (go_send, result)
     }
 
     fn edit_attachment(&mut self, id: i64, state: &str, pdf: &std::path::Path) -> Result<String> {
@@ -491,12 +493,22 @@ impl Screen {
         Ok("Правки сохраняются только после подтверждения в редакторе.".into())
     }
 
-    fn editor_dialog(&mut self, ui: &egui::Ui, office: &Office) -> Option<Result<String>> {
+    fn edit_external(&mut self, id:i64, state:&str, pdf:&std::path::Path) -> Result<String> {
+        // Block sending before the Windows editor can modify the file.
+        self.delivery.require_review(id,state)?;
+        self.refresh()?;
+        crate::office::open_docx(&pdf.with_extension("docx"))?;
+        Ok("Сохраните DOCX на компьютере, затем нажмите «Обновить PDF из DOCX» в Проверке.".into())
+    }
+
+    pub fn editor_open(&self) -> bool { self.editor.is_some() }
+
+    pub fn editor_screen(&mut self, ctx: &egui::Context, office: &Office) -> Option<Result<String>> {
         let (id, state, pdf, editor) = self.editor.as_mut()?;
-        match editor.show(ui.ctx())? {
+        match editor.show(ctx)? {
             EditorAction::Cancel => { self.editor = None; Some(Ok("Редактор закрыт без изменений".into())) }
             EditorAction::Save => {
-                if let Err(error) = self.delivery.require_review(*id, state) { return Some(Err(error)); }
+                if let Err(error) = self.delivery.require_review(*id, state) { editor.set_error(&error); return Some(Err(error)); }
                 *state = "editing".into();
                 if let Err(error) = editor.save() { return Some(Err(error)); }
                 let result = batch::review_pdf(office, &pdf.with_extension("docx"), pdf)
@@ -608,6 +620,9 @@ impl Screen {
                 let pdf = run.folder.join(&entry.file);
                 if ui.button("Редактировать DOCX…").clicked() {
                     result = Some(self.edit_attachment(entry.id, &entry.state, &pdf));
+                }
+                if ui.button("Открыть DOCX на ПК").clicked() {
+                    result = Some(self.edit_external(entry.id, &entry.state, &pdf));
                 }
             }
             if self.worker.is_none() && entry.state == "failed" && ui.button("Вернуть в очередь").clicked() {
