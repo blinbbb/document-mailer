@@ -97,7 +97,9 @@ impl PdfPreview {
         }
         // A finite preview panel owns the toolbar and the scrollable document independently.
         egui::TopBottomPanel::top("pdf_toolbar").frame(egui::Frame::new().fill(theme::SURFACE)
-            .inner_margin(egui::Margin::symmetric(12, 8))).show_inside(ui, |ui| {
+            .inner_margin(egui::Margin::symmetric(12, 4))).show_inside(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 30.0;
+            ui.spacing_mut().button_padding.y = 4.0;
             ui.horizontal_wrapped(|ui| {
                 let idle = self.task.is_none();
                 if ui.add_enabled(idle && self.page > 0, egui::Button::new("‹")).on_hover_text("Предыдущая страница").clicked() {

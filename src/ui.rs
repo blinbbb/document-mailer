@@ -531,7 +531,7 @@ impl Mailer {
                 });
             }
         });
-        theme::card(ui, |ui| ui.horizontal_wrapped(|ui| {
+        egui::CollapsingHeader::new("Массовая замена в столбце").show(ui, |ui| ui.horizontal_wrapped(|ui| {
             ui.strong("Замена");
             column_selector(ui, "replace_column", &mut self.column, &headers);
             ui.add(egui::TextEdit::singleline(&mut self.find).hint_text("Найти").desired_width(140.0));
@@ -559,7 +559,7 @@ impl Mailer {
             .map(|(index, _)| index).collect());
         if let Some(rows) = &filtered { ui.label(egui::RichText::new(format!("Найдено {} записей. Поиск меняет только отображение, не объём пакетной обработки.", rows.len())).small().color(theme::MUTED)); }
         let show_row = ui.horizontal_wrapped(|ui| {
-            let label = ui.label("Строка данных для предпросмотра");
+            let label = ui.label("Строка предпросмотра");
             let mut input = book.row + 1;
             let first = book.header + 2;
             let last = book.cells.len();
@@ -579,13 +579,15 @@ impl Mailer {
             scroll = scroll.vertical_scroll_offset(index as f32 * (34.0 + ui.spacing().item_spacing.y));
         }
         let shown_count = filtered.as_ref().map(Vec::len).unwrap_or(book.cells.len() - first);
+        // Fill desktop widths when there are few columns, retain horizontal scrolling on dense sheets.
+        let column_width = ((ui.available_width() - 115.0) / headers.len().max(1) as f32 - 20.0).clamp(170.0, 480.0);
         theme::card(ui, |ui| scroll.show_rows(ui, 34.0, shown_count, |ui, range| {
-            egui::Grid::new("cells").striped(true).min_col_width(110.0).min_row_height(34.0).show(ui, |ui| {
+            egui::Grid::new("cells").striped(true).min_col_width(60.0).min_row_height(34.0).show(ui, |ui| {
                 ui.strong("Строка");
                 let mut column_labels = Vec::with_capacity(headers.len());
                 for column in 0..headers.len() {
                     let address = office::address(0, column);
-                    let label = ui.add_sized([145.0, 30.0], egui::Label::new(RichText::new(&headers[column]).strong()).truncate())
+                    let label = ui.add_sized([column_width, 30.0], egui::Label::new(RichText::new(&headers[column]).strong()).truncate())
                         .on_hover_text(format!("{} · {}", address.trim_end_matches('1'), &headers[column]));
                     column_labels.push(label.id);
                 }
@@ -603,7 +605,7 @@ impl Mailer {
                     for (column, value) in book.cells[index].iter_mut().enumerate() {
                         let address = office::address(index, column);
                         let response = ui.add(egui::TextEdit::singleline(value).id_salt((index, column))
-                            .desired_width(145.0)).labelled_by(column_labels[column]).labelled_by(row);
+                            .desired_width(column_width)).labelled_by(column_labels[column]).labelled_by(row);
                         if response.on_hover_text(&address).changed() {
                             book.edits.insert((name.clone(), index, column), value.clone());
                         }
@@ -874,39 +876,6 @@ impl Mailer {
                 ui.radio_value(&mut self.output_all, false, format!("Выбранная строка ({})", row + 1));
             });
         });
-        if self.output_mail {
-            if let Some(result) = theme::card(ui, |ui| {
-                egui::CollapsingHeader::new("Адресаты и текст письма").default_open(!complete_draft)
-                    .show(ui, |ui| self.mail.draft_ui(ui, &mut self.draft, &headers)).body_returned.flatten()
-            }) { self.report_message(result); }
-        }
-        let complete_draft = !self.draft.recipients.is_empty() && !self.draft.subject.trim().is_empty();
-        theme::card(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Имя файла");
-            column_selector(ui, "output_name", &mut self.filename_column, &headers);
-        });
-        if self.docs[1].is_some() {
-            ui.add_space(12.0);
-            ui.strong("Когда использовать шаблон «По условию»");
-            ui.horizontal_wrapped(|ui| {
-                column_selector(ui, "rule_column", &mut self.rule_column, &headers);
-                egui::ComboBox::from_id_salt("condition").selected_text(condition_name(self.condition))
-                    .show_ui(ui, |ui| {
-                        for item in [Condition::Filled, Condition::Empty, Condition::Equals] {
-                            ui.selectable_value(&mut self.condition, item, condition_name(item));
-                        }
-                    });
-                if self.condition == Condition::Equals {
-                    ui.add(egui::TextEdit::singleline(&mut self.expected).hint_text("Значение"));
-                }
-            });
-            ui.label("Для остальных строк используется основной шаблон.");
-        }
-        if self.docs[0].is_none() {
-            if ui.link("Откройте основной шаблон DOCX").clicked() { self.tab = Tab::Templates; }
-        }
-        });
         let fields_ready = self.docs.iter().flatten().all(|doc| doc.template.fields.values().all(Option::is_some));
         let ready = self.docs[0].is_some() && (self.docs[1].is_none() || self.rule_column.is_some()) && self.job.is_none() && fields_ready;
         let scope_ready = if self.output_all { has_rows && count > 0 } else { selected };
@@ -935,7 +904,39 @@ impl Mailer {
                 }
                 if self.job.is_some() { ui.spinner(); ui.label("Формируем документы…"); }
             });
-            if self.output_mail && !complete_draft { ui.label("Выберите столбцы адресатов и заполните тему письма выше."); }
+            if self.output_mail && !complete_draft { ui.label("Выберите столбцы адресатов и заполните тему письма ниже."); }
+        });
+        if self.output_mail {
+            if let Some(result) = theme::card(ui, |ui| {
+                egui::CollapsingHeader::new("Адресаты и текст письма").default_open(!complete_draft)
+                    .show(ui, |ui| self.mail.draft_ui(ui, &mut self.draft, &headers)).body_returned.flatten()
+            }) { self.report_message(result); }
+        }
+        theme::card(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Имя файла");
+            column_selector(ui, "output_name", &mut self.filename_column, &headers);
+        });
+        if self.docs[1].is_some() {
+            ui.add_space(12.0);
+            ui.strong("Когда использовать шаблон «По условию»");
+            ui.horizontal_wrapped(|ui| {
+                column_selector(ui, "rule_column", &mut self.rule_column, &headers);
+                egui::ComboBox::from_id_salt("condition").selected_text(condition_name(self.condition))
+                    .show_ui(ui, |ui| {
+                        for item in [Condition::Filled, Condition::Empty, Condition::Equals] {
+                            ui.selectable_value(&mut self.condition, item, condition_name(item));
+                        }
+                    });
+                if self.condition == Condition::Equals {
+                    ui.add(egui::TextEdit::singleline(&mut self.expected).hint_text("Значение"));
+                }
+            });
+            ui.label("Для остальных строк используется основной шаблон.");
+        }
+        if self.docs[0].is_none() {
+            if ui.link("Откройте основной шаблон DOCX").clicked() { self.tab = Tab::Templates; }
+        }
         });
         if let Some((selection, mode)) = selection {
             let folder = if mode == GenerationMode::Preview {
