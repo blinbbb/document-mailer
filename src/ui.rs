@@ -1,6 +1,6 @@
 use crate::{doc_editor::{DocEditor, EditorAction, DocumentZoom}, batch::{self, Condition, Rule, Template}, mail::{self, Draft}, mail_ui, office::{self, Office, Sheet}, project, theme, vault};
 use anyhow::{Context, Result, ensure};
-use eframe::egui::{self, ColorImage, Context as EguiContext, RichText, TextureHandle};
+use eframe::egui::{self, Context as EguiContext, RichText};
 use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::mpsc};
 
 struct Book {
@@ -71,10 +71,10 @@ struct Doc {
     zoom: DocumentZoom,
     displayed_scale: f32,
     marking_zone: bool,
-    image: Option<TextureHandle>,
+    image: Option<office::WordPageTexture>,
     point: Option<egui::Vec2>,
     drag: Option<(egui::Vec2, egui::Vec2)>,
-    selection: Option<(office::WordSelection, TextureHandle)>,
+    selection: Option<(office::WordSelection, office::WordPageTexture)>,
     editor_draft: Option<PathBuf>,
     editor_fields: BTreeMap<String, usize>,
 }
@@ -187,15 +187,12 @@ impl Doc {
     }
 }
 
-fn page_texture(office: &Office, ctx: &EguiContext, path: &Path, page: usize) -> Result<TextureHandle> {
+fn page_texture(office: &Office, ctx: &EguiContext, path: &Path, page: usize) -> Result<office::WordPageTexture> {
     texture(ctx, &office.render(path, page)?)
 }
 
-fn texture(ctx: &EguiContext, data: &[u8]) -> Result<TextureHandle> {
-    let image = image::load_from_memory(data)?.into_rgba8();
-    let size = [image.width() as usize, image.height() as usize];
-    Ok(ctx.load_texture("Страница DOCX", ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-        egui::TextureOptions::LINEAR))
+fn texture(ctx: &EguiContext, data: &[u8]) -> Result<office::WordPageTexture> {
+    office::word_page_texture(ctx, "Страница DOCX", data)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -806,7 +803,7 @@ impl Mailer {
                     let (surface, _) = ui.allocate_exact_size((egui::vec2(viewport.x, height)-egui::vec2(14.0,14.0)).max(drawn + egui::vec2(24.0,24.0)), egui::Sense::hover());
                     let page = egui::Rect::from_center_size(surface.center(), drawn);
                     ui.painter().rect_filled(page.translate(egui::vec2(0.0, 3.0)), 1, theme::LINE);
-                    let response = ui.put(page, egui::Image::new(image).fit_to_exact_size(drawn)
+                    let response = ui.put(page, egui::Image::new(&image.handle).fit_to_exact_size(drawn)
                         .sense(egui::Sense::click_and_drag()).alt_text(format!("Страница {} шаблона {}. Выделите текст перетаскиванием. Для работы без мыши используйте поиск и замену текста.", doc.page + 1, doc.title)));
                     let locate = |pos: egui::Pos2| (response.rect.clamp(pos) - response.rect.min) / scale;
                     if !doc.marking_zone && response.clicked() && let Some(mouse) = response.interact_pointer_pos() {
@@ -1680,6 +1677,7 @@ mod tests {
         let delivery=mail::Delivery::open_at(directory.path().join("mail"))?;
         let ctx=EguiContext::default();
         ctx.enable_accesskit();
+        let _ = ctx.run(egui::RawInput { max_texture_side: Some(4096), ..Default::default() }, |_| {});
         let mut app=Mailer::with_mail(&ctx,mail_ui::Screen::with_delivery(delivery)?)?;
         let source=directory.path().join("Демо.docx");
         let workbook=directory.path().join("demo.xlsx");
@@ -1695,7 +1693,7 @@ mod tests {
         let mut capture=crate::ui_snapshot::Capture::default();
         fn frame(app:&mut Mailer,ctx:&EguiContext,screen:egui::Rect,capture:&mut crate::ui_snapshot::Capture,events:Vec<egui::Event>)->egui::FullOutput {
             app.poll_generation(ctx);
-            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|app.draw(ctx));
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),max_texture_side:Some(4096),events,..Default::default()},|ctx|app.draw(ctx));
             capture.update(&output.textures_delta);
             output
         }

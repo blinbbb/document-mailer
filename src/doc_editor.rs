@@ -1,7 +1,7 @@
 //! In-app paginated DOCX editing. WordCraft maintains the document model, formatting and undo.
 use crate::{office, theme};
 use anyhow::{Context, Result};
-use eframe::egui::{self, ColorImage, TextureHandle};
+use eframe::egui::{self};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write, path::{Path, PathBuf}};
 use wordcraft_engine::Session;
@@ -30,7 +30,7 @@ pub struct DocEditor {
     session: Session,
     source: PathBuf,
     page: usize,
-    image: Option<TextureHandle>,
+    image: Option<office::WordPageTexture>,
     error: Option<String>,
     zoom: DocumentZoom,
     displayed_scale: f32,
@@ -106,9 +106,7 @@ impl DocEditor {
         let pages = self.session.layout().pages.len();
         self.page = self.page.min(pages.saturating_sub(1));
         let result = office::render_word_page(&mut self.session, self.page).and_then(|bytes| {
-            let image = image::load_from_memory(&bytes)?.into_rgba8();
-            let size = [image.width() as usize, image.height() as usize];
-            Ok(ctx.load_texture("doc_editor_page", ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR))
+            office::word_page_texture(ctx, "doc_editor_page", &bytes)
         });
         match result { Ok(image) => self.image = Some(image), Err(error) => { self.error = Some(format!("{error:#}")); self.image_failed = true; } }
     }
@@ -229,7 +227,7 @@ impl DocEditor {
                     let (surface, _) = ui.allocate_exact_size((viewport-egui::vec2(14.0,14.0)).max(drawn + egui::vec2(24.0,24.0)), egui::Sense::hover());
                     let paper = egui::Rect::from_center_size(surface.center(), drawn);
                     ui.painter().rect_filled(paper.translate(egui::vec2(0.0, 3.0)), 1, theme::LINE);
-                    let response = ui.put(paper, egui::Image::new(&image).fit_to_exact_size(drawn).sense(egui::Sense::click_and_drag())
+                    let response = ui.put(paper, egui::Image::new(&image.handle).fit_to_exact_size(drawn).sense(egui::Sense::click_and_drag())
                         .alt_text("Редактируемая страница DOCX"));
                     let point = |pos: egui::Pos2| (response.rect.clamp(pos) - response.rect.min) / scale;
                     if response.clicked() && let Some(pos) = response.interact_pointer_pos() {

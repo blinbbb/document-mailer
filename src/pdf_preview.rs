@@ -7,7 +7,7 @@ use std::{path::{Path, PathBuf}, sync::mpsc};
 
 struct PageImage { pixels: Vec<u8>, size: [usize; 2], pages: usize }
 
-fn render(path: &Path, index: usize) -> Result<PageImage> {
+fn render(path: &Path, index: usize, texture_limit: usize) -> Result<PageImage> {
     ensure!(std::fs::metadata(path)?.len() <= 128 * 1024 * 1024, "PDF слишком большой для встроенного просмотра");
     let data = std::fs::read(path)?;
     let pdf = Pdf::new(data).map_err(|error| anyhow::anyhow!("Не удалось прочитать PDF: {error:?}"))?;
@@ -15,7 +15,8 @@ fn render(path: &Path, index: usize) -> Result<PageImage> {
     let page = pdf.pages().get(index).context("В PDF нет этой страницы")?;
     let (w, h) = page.render_dimensions();
     ensure!(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0, "Неверный размер страницы PDF");
-    let scale = (3000.0_f32 / w.max(h)).min(3.5);
+    let cap = texture_limit.clamp(2, 3001) as f32 - 1.0; // allow for raster rounding
+    let scale = (cap / w.max(h)).min(3.5);
     let settings = RenderSettings { x_scale: scale, y_scale: scale,
         bg_color: hayro::vello_cpu::color::palette::css::WHITE, ..Default::default() };
     let (width, height) = hayro::render_size(page, &settings);
@@ -58,11 +59,12 @@ impl PdfPreview {
         self.texture = None;
         self.error = None;
         let path = path.to_owned();
+        let limit = ctx.input(|i| i.max_texture_side);
         let ctx = ctx.clone();
         let (send, receive) = mpsc::channel();
         self.task = Some(receive);
         std::thread::spawn(move || {
-            let result = std::panic::catch_unwind(|| render(&path, page))
+            let result = std::panic::catch_unwind(|| render(&path, page, limit))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Не удалось отобразить страницу PDF")));
             let _ = send.send(result);
             ctx.request_repaint();
@@ -179,11 +181,14 @@ mod tests {
         let pdf = root.path().join("preview.pdf");
         crate::office::make_text_fixture(&docx, "Проверка вложения")?;
         crate::office::Office::discover().strict_pdf(&docx, &pdf)?;
-        let page = render(&pdf, 0)?;
+        let page = render(&pdf, 0, 4096)?;
         assert_eq!(page.pages, 1);
         assert_eq!(page.pixels.len(), page.size[0] * page.size[1] * 4);
         assert!(page.pixels.chunks_exact(4).any(|pixel| pixel[..3] != [255, 255, 255]));
-        assert!(render(&pdf, 1).is_err());
+        assert!(page.size[0].max(page.size[1]) > 2048);
+        let low = render(&pdf, 0, 2048)?;
+        assert!(low.size[0].max(low.size[1]) <= 2048);
+        assert!(render(&pdf, 1, 4096).is_err());
         Ok(())
     }
 }
