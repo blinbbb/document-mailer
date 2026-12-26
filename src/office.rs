@@ -177,7 +177,11 @@ impl Office {
 
     pub fn strict_pdf(&self, source: &Path, output: &Path) -> Result<()> {
         word_command(&mut open_word(source)?, "file.save", &json!({"path": output, "strict": true}))?;
-        ensure!(output.is_file(), "WordCraft не создал PDF");
+        use std::io::Read;
+        let mut header = [0; 5];
+        fs::File::open(output).context("WordCraft не создал PDF")?
+            .read_exact(&mut header).context("WordCraft вернул неполный PDF")?;
+        ensure!(&header == b"%PDF-", "WordCraft вернул повреждённый PDF");
         Ok(())
     }
 }
