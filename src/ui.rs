@@ -1612,7 +1612,7 @@ mod tests {
         for i in 1..=13 {
             let name = format!("{:02} - Получатель {:02}.pdf", i, i);
             std::fs::copy(&pdf, directory.path().join(&name))?;
-            items.push((mail::Letter{row:i, recipients: vec![format!("recipient{i}@example.test")], subject:"Сертификат".into(), body:"Здравствуйте! Ваш документ во вложении.".into()}, name, Some("На странице стало больше строк — проверьте вёрстку".into())));
+            items.push((mail::Letter{row:i, recipients: vec![format!("recipient{i}@example.test")], subject:"Сертификат".into(), body:"Здравствуйте! Ваш документ во вложении.".into()}, name, Some("Текст пересекает защищённую область на стр. 1.".into())));
         }
         mail::stage(&app.mail.delivery.root, &mail::Run { id:"demo".into(), profile:"test".into(), folder:directory.path().to_owned(), delay:12, delay_max:22, label:"Демонстрационный пакет · 13 писем".into() }, &items)?;
         app.mail.select_run("demo".into())?;
@@ -1717,11 +1717,13 @@ mod tests {
         let page=bounds(&o,"Страница 1 шаблона")?;
         assert!(page.x1-page.x0 >= 850.0,"Шаблон остался маленьким: {page:?}");
         if let Some(dir)=&snapshot { capture.save(&ctx,&o,size,&dir.join("template-large.png"))?; }
+        click(&mut app,&mut capture,&o,"Целая страница")?;
+        let o=step(&mut app,&mut capture,vec![]);
         click(&mut app,&mut capture,&o,"Отметить защищённую область")?;
         let o=step(&mut app,&mut capture,vec![]);
         let page=bounds(&o,"Страница 1 шаблона")?;
         let pos=|x:f64,y:f64|egui::pos2((page.x0+(page.x1-page.x0)*x) as f32,(page.y0+(page.y1-page.y0)*y) as f32);
-        let start=pos(0.25,0.12); let end=pos(0.75,0.16);
+        let start=pos(0.18,0.69); let end=pos(0.82,0.75);
         capture.free(&o.textures_delta);
         for events in [vec![egui::Event::PointerMoved(start),pointer(start,true)],vec![egui::Event::PointerMoved(end)],vec![pointer(end,false)]] {
             let o=step(&mut app,&mut capture,events); capture.free(&o.textures_delta);
@@ -1763,6 +1765,30 @@ mod tests {
         assert!(page.y0>=0.0 && page.y1<=1081.0 && page.y1-page.y0>=800.0,"Предпросмотр строки обрезан: {page:?}");
         click(&mut app,&mut capture,&o,"← К подготовке документов")?;
         assert!(app.preview.is_none() && app.tab==Tab::Output);
+        // Open the same editor from a real queued attachment, not just the template tab.
+        let attachment=directory.path().join("Диплом.docx");
+        let pdf=attachment.with_extension("pdf");
+        std::fs::copy(&source,&attachment)?;
+        app.office.strict_pdf(&attachment,&pdf)?;
+        mail::stage(&app.mail.delivery.root,&mail::Run { id:"editor-demo".into(), profile:"test".into(),
+            folder:directory.path().to_owned(),delay:12,delay_max:22,label:"Демо".into() },
+            &[(mail::Letter{row:1,recipients:vec!["recipient@example.test".into()],subject:"Диплом".into(),body:String::new()},
+                "Диплом.pdf".into(),Some("Проверьте защищённую область.".into()))])?;
+        app.mail.select_run("editor-demo".into())?;
+        app.tab=Tab::Review;
+        let o=step(&mut app,&mut capture,vec![]); capture.free(&o.textures_delta);
+        let o=step(&mut app,&mut capture,vec![]);
+        assert!(bounds(&o,"Открыть DOCX на ПК").is_ok(),"Нет внешнего редактора");
+        click(&mut app,&mut capture,&o,"Исправить DOCX")?;
+        assert!(app.mail.editor_open(),"Не открылся редактор вложения: {}",app.status);
+        let o=step(&mut app,&mut capture,vec![]);
+        click(&mut app,&mut capture,&o,"Целая страница")?;
+        let o=step(&mut app,&mut capture,vec![]);
+        let page=bounds(&o,"Редактируемая страница DOCX")?;
+        if let Some(dir)=&snapshot { capture.save(&ctx,&o,size,&dir.join("review-editor-fit-page.png"))?; }
+        assert!(page.y0>=0.0 && page.y1<=1081.0 && page.y1-page.y0>=760.0,"Редактор вложения обрезан: {page:?}");
+        click(&mut app,&mut capture,&o,"← Закрыть")?;
+        assert!(!app.mail.editor_open() && app.tab==Tab::Review);
         Ok(())
     }
 

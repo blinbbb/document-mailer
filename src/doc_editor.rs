@@ -181,13 +181,6 @@ impl DocEditor {
                 ui.add(egui::DragValue::new(&mut self.font_size).range(6.0..=96.0).suffix(" пт"));
                 if ui.button("Размер").clicked() { self.command("format.size", json!({"size": self.font_size}), true); }
                 ui.separator();
-                self.zoom.toolbar(ui,self.displayed_scale);
-                let pages = self.session.layout().pages.len();
-                if ui.add_enabled(self.page > 0, egui::Button::new("‹")).clicked() { self.page -= 1; self.image = None; self.image_failed = false; }
-                ui.label(format!("{} / {}", self.page + 1, pages.max(1)));
-                if ui.add_enabled(self.page + 1 < pages, egui::Button::new("›")).clicked() { self.page += 1; self.image = None; self.image_failed = false; }
-            });
-            ui.horizontal_wrapped(|ui| {
                 ui.label("Шрифт");
                 ui.add(egui::TextEdit::singleline(&mut self.font_name).desired_width(150.0));
                 if ui.button("Применить").clicked() && !self.font_name.trim().is_empty() {
@@ -197,22 +190,28 @@ impl DocEditor {
                     if ui.button(label).clicked() { self.command(cmd, json!({}), true); }
                 }
             });
-            if !self.fields.is_empty() {
-                ui.horizontal_wrapped(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                self.zoom.toolbar(ui,self.displayed_scale);
+                let pages = self.session.layout().pages.len();
+                if ui.add_enabled(self.page > 0, egui::Button::new("‹")).clicked() { self.page -= 1; self.image = None; self.image_failed = false; }
+                ui.label(format!("{} / {}", self.page + 1, pages.max(1)));
+                if ui.add_enabled(self.page + 1 < pages, egui::Button::new("›")).clicked() { self.page += 1; self.image = None; self.image_failed = false; }
+                if !self.fields.is_empty() {
+                    ui.separator();
                     ui.label("Поле из таблицы");
                     egui::ComboBox::from_id_salt("editor_merge_field").selected_text(&self.fields[self.field].0).show_ui(ui, |ui| {
                         for (index, (label, _, _)) in self.fields.iter().enumerate() {
                             ui.selectable_value(&mut self.field, index, label);
                         }
                     });
-                    if ui.button("Вставить поле вместо выделения / в курсор").clicked() {
+                    if ui.button("Вставить поле").on_hover_text("Вставить вместо выделения или в позицию курсора").clicked() {
                         let (_, tag, column) = self.fields[self.field].clone();
                         self.command("text.insert", json!({"text": tag, "raw": true}), true);
                         if self.error.is_none() { self.bindings.insert(tag, column); }
                     }
-                });
-            }
-            ui.label("Щёлкните на странице и печатайте. Выделение мышью, стрелки и Ctrl+C/V/X/Z работают в редакторе.");
+                }
+            });
+            ui.label(egui::RichText::new("Щёлкните на странице и печатайте. Выделение мышью, стрелки и Ctrl+C/V/X/Z.").small().color(theme::MUTED));
             if self.image.is_none() && !self.image_failed { self.render(ui.ctx()); }
             if let Some(error) = &self.error { ui.colored_label(theme::ACCENT, error); }
             if self.image_failed && ui.button("Повторить просмотр страницы").clicked() { self.image_failed = false; self.error = None; }
