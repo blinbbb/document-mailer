@@ -45,6 +45,49 @@ pub struct PageGeometry { pub text: Vec<Zone>, pub objects: Vec<Zone> }
 
 pub const WORD_RENDER_SCALE: f32 = 3.0;
 
+/// Keep document coordinates independent of the GPU texture budget.
+#[derive(Clone)]
+pub struct WordPageTexture {
+    pub handle: eframe::egui::TextureHandle,
+    raster_size: eframe::egui::Vec2,
+}
+impl WordPageTexture {
+    pub fn size_vec2(&self) -> eframe::egui::Vec2 { self.raster_size }
+}
+pub fn word_page_texture(ctx: &eframe::egui::Context, name: &str, data: &[u8]) -> Result<WordPageTexture> {
+    use eframe::egui;
+    let mut image = image::load_from_memory(data)?.into_rgba8();
+    let raster_size = egui::vec2(image.width() as f32, image.height() as f32);
+    let limit = ctx.input(|i| i.max_texture_side).clamp(1, u32::MAX as usize) as u32;
+    if image.width().max(image.height()) > limit {
+        let scale = limit as f64 / image.width().max(image.height()) as f64;
+        let width = ((image.width() as f64 * scale).floor() as u32).max(1);
+        let height = ((image.height() as f64 * scale).floor() as u32).max(1);
+        image = image::imageops::resize(&image, width, height, image::imageops::FilterType::Lanczos3);
+    }
+    let size = [image.width() as usize, image.height() as usize];
+    let handle = ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR);
+    Ok(WordPageTexture { handle, raster_size })
+}
+
+#[cfg(test)]
+#[test]
+fn word_page_texture_preserves_coordinates_on_low_texture_budget() -> Result<()> {
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    let png = image::RgbaImage::from_pixel(2100, 2376, image::Rgba([255, 255, 255, 255]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(png).write_to(&mut bytes, image::ImageFormat::Png)?;
+    let low = word_page_texture(&ctx, "low", bytes.get_ref())?;
+    assert_eq!(low.size_vec2(), egui::vec2(2100.0, 2376.0));
+    assert_eq!(low.handle.size()[1], 2048);
+    let _ = ctx.run(egui::RawInput { max_texture_side: Some(4096), ..Default::default() }, |_| {});
+    let high = word_page_texture(&ctx, "high", bytes.get_ref())?;
+    assert_eq!(high.size_vec2(), low.size_vec2());
+    assert_eq!(high.handle.size(), [2100, 2376]);
+    Ok(())
+}
+
 pub struct WordSelection {
     anchor: Value,
     focus: Value,
