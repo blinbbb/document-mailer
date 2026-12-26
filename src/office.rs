@@ -17,31 +17,7 @@ pub struct Office {
     pub grid: PathBuf,
 }
 
-#[derive(Clone, Debug)]
-pub struct PageLayout {
-    pub pages: Vec<PageGeometry>,
-}
-
-/// Rectangles in normalized page coordinates, not raster pixels; survive zoom and DPI.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Zone { pub page: usize, pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32 }
-impl Zone {
-    pub fn new(page: usize, a: [f32; 2], b: [f32; 2]) -> Self {
-        Self { page, x0:a[0].min(b[0]).clamp(0.0,1.0), y0:a[1].min(b[1]).clamp(0.0,1.0),
-            x1:a[0].max(b[0]).clamp(0.0,1.0), y1:a[1].max(b[1]).clamp(0.0,1.0) }
-    }
-    pub fn valid(self) -> bool {
-        [self.x0,self.y0,self.x1,self.y1].iter().all(|v|v.is_finite() && (0.0..=1.0).contains(v))
-            && self.x1-self.x0 > 0.001 && self.y1-self.y0 > 0.0005
-    }
-    pub fn overlap(self, other: Self) -> f32 {
-        if self.page != other.page { return 0.0; }
-        (self.x1.min(other.x1)-self.x0.max(other.x0)).max(0.0)
-         * (self.y1.min(other.y1)-self.y0.max(other.y0)).max(0.0)
-    }
-}
-#[derive(Clone, Debug, Default)]
-pub struct PageGeometry { pub text: Vec<Zone>, pub objects: Vec<Zone> }
+pub use crate::geometry::{PageLayout, PageGeometry, Zone};
 
 pub const WORD_RENDER_SCALE: f32 = 3.0;
 
@@ -141,49 +117,9 @@ impl Office {
     }
 
     pub fn page_layout(&self, source: &Path) -> Result<PageLayout> {
-        use wordcraft_engine::layout::{Placed, para::ClKind, turn_point};
         let session = open_word(source)?;
         let layout = session.export_layout();
-        let pages = layout.pages.iter().enumerate().map(|(index, page)| {
-            let zone = |x:f32,y:f32,w:f32,h:f32| Zone::new(index,[x/page.w,y/page.h],[(x+w)/page.w,(y+h)/page.h]);
-            let mut out = PageGeometry::default();
-            // The very same positioned text / objects that WordCraft exports to PDF.
-            // Ignore spaces, inline anchors and layout-only cells. Graphic backgrounds that
-            // occupy most of the page are intentionally excluded: designate a zone for those.
-            for item in page.items.iter().chain(&page.header).chain(&page.footer) {
-                match item {
-                    Placed::Lines { para, l0, l1, x, y, turn, .. } => {
-                        if let Some(first) = para.lines.get(*l0) {
-                            for line in para.lines.get(*l0..*l1).unwrap_or_default() {
-                                let baseline = line.baseline - first.top;
-                                for k in line.c0..line.c1 {
-                                    if !para.clusters.get(k).is_some_and(|c| c.kind == ClKind::Text && c.g1 > c.g0) { continue; }
-                                    if let (Some(left), Some(right)) = (line.cl_left(k),line.cl_right(k)) {
-                                        let a = turn_point(*turn,*x,*y,left.min(right),baseline-line.text_asc);
-                                        let b = turn_point(*turn,*x,*y,left.max(right),baseline+line.text_desc);
-                                        let z = Zone::new(index,[a.0/page.w,a.1/page.h],[b.0/page.w,b.1/page.h]);
-                                        if z.valid() { out.text.push(z); }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Placed::Image { rect, spin, .. } | Placed::Shape { rect, spin, .. } | Placed::Graphic { rect, spin, .. } => {
-                        let r = spin.bounds(*rect);
-                        let z=zone(r.x,r.y,r.w,r.h);
-                        if z.valid() && z.x1-z.x0 < 0.95 && z.y1-z.y0 < 0.85
-                            && (z.x1-z.x0)*(z.y1-z.y0) < 0.45 { out.objects.push(z); }
-                    }
-                    Placed::Rule { x0,y0,x1,y1,.. } if (x1-x0).abs() > 15.0 && (y1-y0).abs() < 3.0 => {
-                        let z=zone(x0.min(*x1),y0.min(*y1)-1.5,(x1-x0).abs(),(y1-y0).abs()+3.0);
-                        if z.valid() { out.objects.push(z); }
-                    }
-                    _ => {}
-                }
-            }
-            out
-        }).collect();
-        Ok(PageLayout { pages })
+        Ok(crate::geometry::geometry(&session.doc, &layout))
     }
 
     pub fn sheets(&self, source: &Path) -> Result<Vec<Sheet>> {
@@ -481,6 +417,24 @@ mod tests {
         }
         assert!(office.select_on_page(&source, 0, start, start).is_err());
         assert_eq!(office.word_text(&source)?.trim(), text);
+        Ok(())
+    }
+
+    #[test]
+    fn footer_signature_is_not_body_ink_flowing_into_manual_zone() -> Result<()> {
+        let office=Office::discover(); let fixture=tempfile::tempdir()?;
+        let body=fixture.path().join("body.docx"); let source=fixture.path().join("with-footer.docx");
+        make_text_fixture(&body,"{{ФИО}}")?;
+        office.patch_doc(&body,&[&source],vec![
+            json!({"command":"insert.editFooter","params":{"page":0}}),
+            json!({"command":"text.insert","params":{"text":"Секретарь                              Фиксированная подпись","raw":true}}),
+            json!({"command":"insert.closeHeader","params":{}}),
+        ])?;
+        let a=office.page_layout(&body)?; let b=office.page_layout(&source)?;
+        assert!(!open_word(&source)?.export_layout().pages[0].footer.is_empty());
+        assert_eq!(a.pages[0].text.len(),b.pages[0].text.len(),"Текст колонтитула ошибочно включён в основной поток");
+        let zone=Zone::new(0,[0.05,0.82],[0.95,0.99]);
+        assert!(crate::batch::layout_warning(&a,&b,&[zone]).is_none());
         Ok(())
     }
 

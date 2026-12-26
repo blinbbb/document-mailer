@@ -1736,6 +1736,7 @@ dependencies = [
  "hayro",
  "image",
  "imap",
+ "kurbo",
  "lettre",
  "native-tls",
  "rand",
@@ -1746,7 +1747,10 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
+ "wordcraft-doc",
  "wordcraft-engine",
+ "wordcraft-fonts",
+ "wordcraft-layout",
  "zeroize",
  "zip 4.6.1",
 ]

@@ -25,6 +25,10 @@ zeroize = { version = "1", features = ["serde", "derive"] }
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 wordcraft-engine = { git = "https://github.com/storytold/wordcraft.git", rev = "261c6192c03d90fe6de6ca2ccd4beae37f865159" }
+wordcraft-doc = { git = "https://github.com/storytold/wordcraft.git", rev = "261c6192c03d90fe6de6ca2ccd4beae37f865159" }
+wordcraft-layout = { git = "https://github.com/storytold/wordcraft.git", rev = "261c6192c03d90fe6de6ca2ccd4beae37f865159" }
+wordcraft-fonts = { git = "https://github.com/storytold/wordcraft.git", rev = "261c6192c03d90fe6de6ca2ccd4beae37f865159" }
+kurbo = "0.13"
 
 # The WordCraft workspace uses these PDF and geometry forks. Cargo applies
 # dependency patches only from the root workspace.

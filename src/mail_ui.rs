@@ -75,6 +75,7 @@ impl Screen {
         self.runs = self.delivery.runs()?;
         self.entries = self.delivery.entries(&id)?;
         self.selected = self.entries.first().map(|entry| entry.id);
+        self.review_selected = self.entries.iter().find(|entry|matches!(entry.state.as_str(),"review"|"editing")).map(|entry|entry.id);
         self.active = Some(id);
         Ok(())
     }
@@ -318,6 +319,10 @@ impl Screen {
     #[cfg(test)]
     pub(crate) fn preview_ready_for_snapshot(&self) -> bool { self.pdf_preview.ready_for_snapshot() }
 
+    pub fn active_review_count(&self) -> usize {
+        self.entries.iter().filter(|entry|matches!(entry.state.as_str(),"review"|"editing")).count()
+    }
+
     pub fn review_count(&self) -> usize {
         self.delivery.review_files().map(|files| files.len()).unwrap_or_else(|_|
             self.entries.iter().filter(|entry| matches!(entry.state.as_str(), "review" | "editing")).count())
@@ -382,7 +387,7 @@ impl Screen {
             egui::TopBottomPanel::top("review_compact_list").frame(theme::panel_frame(theme::SURFACE)).show_inside(ui, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.review_query).hint_text("Найти по имени или строке"));
                 let selected = visible.iter().find(|f| Some(f.id) == self.review_selected).map(|file| file.pdf.file_name().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_else(|| "Нет результатов".into());
-                egui::ComboBox::from_id_salt("review_compact_selector").selected_text(selected).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("review_compact_selector").width(ui.available_width().max(80.0)).truncate().selected_text(selected).show_ui(ui, |ui| {
                     for file in &visible { ui.selectable_value(&mut self.review_selected, Some(file.id), file.pdf.file_name().unwrap_or_default().to_string_lossy()); }
                 });
             });

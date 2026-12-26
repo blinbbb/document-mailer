@@ -103,6 +103,7 @@ impl PdfPreview {
             ui.spacing_mut().interact_size.y = 30.0;
             ui.spacing_mut().button_padding.y = 4.0;
             ui.horizontal_wrapped(|ui| {
+                ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
                 let idle = self.task.is_none();
                 if ui.add_enabled(idle && self.page > 0, egui::Button::new("‹")).on_hover_text("Предыдущая страница").clicked() {
                     self.load(ui.ctx(), path, self.page - 1);

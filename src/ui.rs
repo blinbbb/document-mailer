@@ -238,6 +238,7 @@ pub struct Mailer {
     docs: [Option<Doc>; 2],
     active_doc: usize,
     template_editor: Option<(usize, DocEditor)>,
+    template_controls_open: bool,
     column: Option<usize>,
     old_text: String,
     document_text: String,
@@ -282,7 +283,7 @@ impl Mailer {
         appearance.apply(ctx);
         Ok(Self {
             office: Office::discover(), workspace: tempfile::tempdir()?, tab: Tab::Data, book: None,
-            docs: [None, None], active_doc: 0, template_editor: None, column: None, old_text: String::new(),
+            docs: [None, None], active_doc: 0, template_editor: None, template_controls_open: false, column: None, old_text: String::new(),
             document_text: String::new(),
             find: String::new(), replace: String::new(), data_query: String::new(), rule_column: None, condition: Condition::Filled,
             expected: String::new(), filename_column: None, output_mail: true, output_all: true, status: String::new(), error: false,
@@ -678,27 +679,28 @@ impl Mailer {
                 ui.label("В редакторе выделите текст, вставьте скопированное поле и сохраните DOCX.");
             }
         });
-        let split = ui.available_width() >= 680.0 && ui.available_height().is_finite();
-        let mut draw_controls = |controls: &mut egui::Ui| {
-            controls.strong("Поля документа");
-            if headers.is_empty() {
-                controls.label("Откройте XLSX, чтобы связать поля со столбцами.");
-            } else if doc.template.fields.is_empty() {
-                controls.label("Выделите текст на странице или щёлкните в месте вставки.");
-            }
-            egui::ScrollArea::vertical().id_salt("bindings").max_height(190.0).show(controls, |ui| {
-                for (tag, selected) in &mut doc.template.fields {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(tag);
-                        column_selector(ui, ("binding", tag), selected, &headers);
-                    });
-                }
+        // Reserve both panes from the actual window before drawing any content. A long
+        // column name must not expand the inspector and push the paper past the viewport.
+        let split = ui.available_width() >= 720.0;
+        let mut show_controls = self.template_controls_open;
+        if !split {
+            ui.horizontal_wrapped(|ui| {
+                if theme::tab(ui, !show_controls, "Документ").clicked() { show_controls = false; }
+                if theme::tab(ui, show_controls, "Поля и контроль вёрстки").clicked() { show_controls = true; }
+                if doc.marking_zone { ui.colored_label(theme::AMBER, "Выделите область мышью"); }
             });
-            controls.separator();
+        }
+        let (work, _) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::hover());
+        let sidebar_w = (work.width()*0.30).clamp(235.0, 310.0);
+        let control_rect = if split { egui::Rect::from_min_size(work.min, egui::vec2(sidebar_w, work.height())) } else { work };
+        let preview_rect = if split { egui::Rect::from_min_max(egui::pos2(control_rect.right()+8.0,work.top()), work.max) } else { work };
+        let switched_to_preview = std::cell::Cell::new(false);
+        let mut draw_controls = |controls: &mut egui::Ui| {
             controls.strong("Контроль вёрстки");
             if theme::tab(controls,doc.marking_zone,"Отметить защищённую область").on_hover_text("Выделите прямоугольник вокруг печати или линии. Текст не должен входить в эту область.").clicked() {
                 doc.marking_zone = !doc.marking_zone;
                 doc.clear_selection();
+                if doc.marking_zone { switched_to_preview.set(true); }
             }
             if doc.marking_zone { controls.colored_label(theme::AMBER,"Протяните рамку на странице. Esc — выход."); }
             if !doc.template.protected.is_empty() {
@@ -708,6 +710,18 @@ impl Mailer {
                 }
             } else { controls.label(RichText::new("Автопроверка рисунков и линий. При необходимости отметьте точную область.").small().color(theme::MUTED)); }
             controls.separator();
+            controls.strong("Поля документа");
+            if headers.is_empty() {
+                controls.label("Откройте XLSX, чтобы связать поля со столбцами.");
+            } else if doc.template.fields.is_empty() {
+                controls.label("Выделите текст на странице или щёлкните в месте вставки.");
+            }
+            for (tag, selected) in &mut doc.template.fields {
+                controls.label(RichText::new(tag).small()).on_hover_text(tag);
+                bounded_column_selector(controls, ("binding", tag), selected, &headers);
+                controls.add_space(3.0);
+            }
+            controls.separator();
             if let Some((selection, _)) = &doc.selection {
                 controls.strong("Выделенный текст");
                 egui::ScrollArea::vertical().id_salt("selection_text").max_height(90.0).show(controls, |ui| {
@@ -715,7 +729,7 @@ impl Mailer {
                 });
                 if controls.button("Снять выделение").clicked() { doc.clear_selection(); }
             }
-            column_selector(controls, "insert_column", &mut self.column, &headers);
+            bounded_column_selector(controls, "insert_column", &mut self.column, &headers);
             if controls.add_enabled(self.column.is_some(),
                 egui::Button::new("Скопировать поле")).clicked() && let Some(column) = self.column {
                 let tag = available_tag(doc, column, &headers[column]);
@@ -770,16 +784,21 @@ impl Mailer {
             }
             });
         };
-        if split {
-            egui::SidePanel::left("template_fields_panel").resizable(true).default_width(310.0)
-                .width_range(235.0..=(ui.available_width() * 0.43).max(235.0).min(410.0))
-                .frame(theme::panel_frame(theme::SURFACE)).show_inside(ui, |ui| {
-                    egui::ScrollArea::vertical().id_salt("template_controls_scroll").auto_shrink([false, false])
-                        .show(ui, |ui| draw_controls(ui));
-                });
-        } else { theme::card(ui, |ui| draw_controls(ui)); }
+        if split || show_controls {
+            ui.painter().rect_filled(control_rect, 0.0, theme::SURFACE);
+            ui.painter().rect_stroke(control_rect, 0.0, egui::Stroke::new(1.0,theme::LINE), egui::StrokeKind::Inside);
+            let mut controls=ui.new_child(egui::UiBuilder::new().id_salt("template_fields_panel")
+                .max_rect(control_rect.shrink(12.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+            controls.set_clip_rect(control_rect.intersect(ui.clip_rect()));
+            controls.style_mut().wrap_mode=Some(egui::TextWrapMode::Wrap);
+            egui::ScrollArea::vertical().id_salt("template_controls_scroll").auto_shrink([false, false])
+                .show(&mut controls, |ui| { ui.set_max_width((control_rect.width()-36.0).max(1.0)); draw_controls(ui); });
+        }
+        if switched_to_preview.get() { self.template_controls_open=false; ui.ctx().request_repaint(); }
+        else { self.template_controls_open=show_controls; }
         let mut draw_preview = |preview: &mut egui::Ui| {
             preview.horizontal_wrapped(|ui| {
+                ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
                 ui.strong("Страница");
                 if ui.add_enabled(doc.page > 0, egui::Button::new("Назад")).clicked() {
                     result = Some(doc.turn(&self.office, ui.ctx(), doc.page - 1));
@@ -792,9 +811,9 @@ impl Mailer {
                 doc.zoom.toolbar(ui,doc.displayed_scale);
             });
             if preview.input(|i|i.key_pressed(egui::Key::Escape)) { doc.marking_zone=false; doc.drag=None; }
-            let viewport = preview.available_size();
-            let height = if split { viewport.y.max(100.0) } else { preview.ctx().screen_rect().height() * 0.72 };
-            egui::ScrollArea::both().id_salt("document").auto_shrink([false, false]).max_height(height).show(preview, |ui| {
+            let viewport = preview.available_size().max(egui::vec2(1.0,1.0));
+            let height = viewport.y;
+            egui::ScrollArea::both().id_salt("document").auto_shrink([false, false]).max_height(height).max_width(viewport.x).show(preview, |ui| {
                 if let Some(image) = doc.selection.as_ref().map(|(_, highlight)| highlight).or(doc.image.as_ref()) {
                     let original = image.size_vec2()/office::WORD_RENDER_SCALE;
                     let scale = doc.zoom.scale(original,egui::vec2(viewport.x,height));
@@ -848,10 +867,13 @@ impl Mailer {
                 }
             });
         };
-        if split {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::DESK).inner_margin(egui::Margin::same(10)))
-                .show_inside(ui, |ui| draw_preview(ui));
-        } else { theme::surface(ui, theme::DESK, |ui| draw_preview(ui)); }
+        if split || !show_controls {
+            ui.painter().rect_filled(preview_rect, 0.0, theme::DESK);
+            let mut preview=ui.new_child(egui::UiBuilder::new().id_salt("template_preview_panel")
+                .max_rect(preview_rect.shrink(10.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+            preview.set_clip_rect(preview_rect.intersect(ui.clip_rect()));
+            draw_preview(&mut preview);
+        }
         if let Some(result) = result { self.report(result, "Шаблон обновлён"); }
         if let Some(result) = selection_result { self.report(result, "Текст выделен"); }
     }
@@ -1178,11 +1200,12 @@ impl Mailer {
                         self.last_output = Some(generated.folder);
                         match self.mail.select_run(id) {
                             Ok(()) => {
-                                let review = self.mail.review_count();
+                                let review = self.mail.active_review_count();
+                                let all_review = self.mail.review_count();
                                 if !self.mail.modal_open() && self.template_editor.is_none() {
                                     self.tab = if review > 0 { Tab::Review } else { Tab::Mail };
                                 }
-                                self.report(Ok(()), &format!("Файлов подготовлено: {}. PDF на проверке: {review}.", generated.count));
+                                self.report(Ok(()), &format!("Новый пакет: {} файлов · на проверке: {review}. Всего на проверке: {all_review}.", generated.count));
                             }
                             Err(error) => self.report(Err(error), ""),
                         }
@@ -1219,7 +1242,7 @@ impl Mailer {
                 }
             }
         }
-        let wide = ctx.screen_rect().width() >= 1140.0;
+        let wide = ctx.screen_rect().width() >= 1350.0 && ctx.screen_rect().height() >= 650.0;
         egui::TopBottomPanel::top("navigation")
             .frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(egui::Margin::symmetric(16, 8)))
             .show(ctx, |ui| self.navigation(ui, wide));
@@ -1279,7 +1302,7 @@ impl Mailer {
                 self.send_screen(ui);
             } else if self.tab == Tab::Data && ui.available_height() >= 410.0 {
                 self.data(ui);
-            } else if self.tab == Tab::Templates && ui.available_width() >= 680.0 && ui.available_height() >= 365.0 {
+            } else if self.tab == Tab::Templates {
                 self.templates(ui);
             } else {
                 egui::ScrollArea::vertical().id_salt(("main_screen", self.tab as usize))
@@ -1432,6 +1455,18 @@ fn column_selector(ui: &mut egui::Ui, id: impl std::hash::Hash, value: &mut Opti
             ui.selectable_value(value, Some(index), header);
         }
     });
+}
+
+/// The full value is available in the menu and tooltip; the closed selector never widens a pane.
+fn bounded_column_selector(ui: &mut egui::Ui, id: impl std::hash::Hash, value: &mut Option<usize>, headers: &[String]) {
+    let current = value.and_then(|column| headers.get(column)).map(String::as_str).unwrap_or("Выберите столбец").to_owned();
+    let width=ui.available_width().max(60.0);
+    egui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(&current).show_ui(ui, |ui| {
+        ui.selectable_value(value, None, "Выберите столбец");
+        for (index, header) in headers.iter().enumerate() {
+            ui.selectable_value(value, Some(index), header);
+        }
+    }).response.on_hover_text(current);
 }
 
 fn condition_name(condition: Condition) -> &'static str {
@@ -1668,6 +1703,65 @@ mod tests {
             }
         }
         ensure!(layout_errors.is_empty(), "{}", layout_errors.join("\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn new_clean_batch_does_not_inherit_the_previous_batch_review_count() -> Result<()> {
+        let folder=tempfile::tempdir()?;
+        let ctx=EguiContext::default();
+        let mut app=Mailer::with_mail(&ctx,mail_ui::Screen::with_delivery(mail::Delivery::open_at(folder.path().join("mail"))?)?)?;
+        let letter=mail::Letter{row:1,recipients:vec!["fixture@example.test".into()],subject:"Тест".into(),body:String::new()};
+        for (id,warning) in [("old",Some("Старое замечание".into())),("new",None)] {
+            mail::stage(&app.mail.delivery.root,&mail::Run{id:id.into(),profile:"test".into(),folder:folder.path().to_owned(),delay:12,delay_max:22,label:id.into()},&[(letter.clone(),format!("{id}.pdf"),warning)])?;
+        }
+        let (send,recv)=mpsc::channel(); app.job=Some(recv);
+        send.send(Ok(Generated{folder:folder.path().to_owned(),preview:None,run:Some("new".into()),count:1,warnings:Vec::new()}))?;
+        app.poll_generation(&ctx);
+        assert_eq!(app.mail.active_review_count(),0);
+        assert_eq!(app.mail.review_count(),1);
+        assert!(app.tab==Tab::Mail && app.status.contains("на проверке: 0"),"{}",app.status);
+        Ok(())
+    }
+
+    #[test]
+    fn populated_template_resizes_without_crushing_preview_or_toolbar() -> Result<()> {
+        let folder=tempfile::tempdir()?;
+        let ctx=EguiContext::default(); ctx.enable_accesskit();
+        let mut app=Mailer::with_mail(&ctx,mail_ui::Screen::with_delivery(mail::Delivery::open_at(folder.path().join("mail"))?)?)?;
+        let _=ctx.run(egui::RawInput{max_texture_side:Some(4096),..Default::default()}, |_|{});
+        let path=folder.path().join("Демонстрационный диплом.docx");
+        office::make_certificate_fixture(&path)?;
+        let headers=vec!["Место".to_owned(),"Очень длинное наименование номинации конкурса".into(),"ФИО участника".into(),"Полное название образовательной организации".into(),"Фамилия имя отчество научного руководителя".into()];
+        let mut doc=Doc::open_template(&app.office,&ctx,&path,app.workspace.path())?;
+        doc.template.fields=headers.iter().enumerate().map(|(i,name)|(format!("{{{{{name}}}}}"),Some(i))).collect();
+        doc.template.protected.push(office::Zone::new(0,[0.15,0.69],[0.8,0.75]));
+        doc.zoom=DocumentZoom::Page;
+        app.docs[0]=Some(doc);
+        app.book=Some(Book{path:folder.path().join("demo.xlsx"),sheets:vec![Sheet{name:"Лист".into(),end:"E2".into()}],active:0,cells:vec![headers],edits:BTreeMap::new(),header:0,row:1});
+        app.tab=Tab::Templates;
+        let snapshot=std::env::var_os("DOCUMENT_MAILER_UI_SNAPSHOT_DIR").map(PathBuf::from);
+        let mut cap=crate::ui_snapshot::Capture::default();
+        for (w,h) in [(1920_u32,1080_u32),(1223,720),(1180,760),(920,650),(840,600),(1600,900)] {
+            let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(w as f32,h as f32));
+            // Same context and project across the resize, including previously allocated long fields.
+            for _ in 0..2 {
+                let o=ctx.run(egui::RawInput{screen_rect:Some(screen),max_texture_side:Some(4096),..Default::default()},|ctx|app.draw(ctx));
+                cap.update(&o.textures_delta); cap.free(&o.textures_delta);
+            }
+            let o=ctx.run(egui::RawInput{screen_rect:Some(screen),max_texture_side:Some(4096),..Default::default()},|ctx|app.draw(ctx));
+            cap.update(&o.textures_delta);
+            if let Some(dir)=&snapshot { cap.save(&ctx,&o,[w,h],&dir.join(format!("template-resize-{w}x{h}.png")))?; }
+            let tree=o.platform_output.accesskit_update.as_ref().context("Нет дерева шаблона")?;
+            let bounds=|name:&str| tree.nodes.iter().find(|(_,n)|n.label().is_some_and(|s|s.starts_with(name))).and_then(|(_,n)|n.bounds()).with_context(||format!("Нет {name} при {w}x{h}"));
+            let page=bounds("Страница 1 шаблона")?;
+            assert!(page.x0>=0.0 && page.x1<=w as f64+1.0 && page.y0>=0.0 && page.y1<=h as f64+1.0 && page.x1-page.x0>=110.0 && page.y1-page.y0>=145.0,"Предпросмотр исчез или обрезан при {w}x{h}: {page:?}");
+            for label in ["По ширине","Целая страница","Удобный"] {
+                let b=bounds(label)?;
+                assert!(b.x0>=0.0 && b.x1<=w as f64+1.0 && b.y1<=h as f64+1.0 && b.x1-b.x0>=45.0 && b.y1-b.y0<=54.0,"Кнопка {label} сломана при {w}x{h}: {b:?}");
+            }
+            cap.free(&o.textures_delta);
+        }
         Ok(())
     }
 

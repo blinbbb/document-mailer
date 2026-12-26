@@ -64,7 +64,8 @@ pub fn prepare(office: &Office, row: &[String], template: &Template, docx: &Path
 /// Warn about newly occupied protected geometry, not a harmless increase in line count.
 /// User-defined zones take precedence on their page; otherwise use non-background images,
 /// shapes and horizontal rules. Existing designed overlaps are ignored in automatic mode;
-/// explicitly marked zones are always forbidden, even if the template already overlaps.
+/// manual zones consider new/moved visible body ink; existing design text and footer
+/// signatures are not text flowing into the zone from above.
 pub fn layout_warning(before: &PageLayout, after: &PageLayout, protected: &[Zone]) -> Option<String> {
     if after.pages.len() > before.pages.len() {
         return Some(format!("Страниц стало больше: {} → {}. Проверьте разрывы и длинные поля.",
@@ -76,11 +77,10 @@ pub fn layout_warning(before: &PageLayout, after: &PageLayout, protected: &[Zone
         let manual: Vec<_> = protected.iter().copied().filter(|z| z.page == index && z.valid()).collect();
         let zones = if manual.is_empty() { &new.objects } else { &manual };
         let collision = zones.iter().any(|&z| {
-            let previous = if manual.is_empty() {
-                old.objects.iter().copied().filter(|prior|
+            if !manual.is_empty() { return crate::geometry::manual_collision(old,new,z); }
+            let previous = old.objects.iter().copied().filter(|prior|
                     (prior.x0-z.x0).abs()+(prior.y0-z.y0).abs()+(prior.x1-z.x1).abs()+(prior.y1-z.y1).abs() < 0.12)
-                    .map(|prior| overlap(&old.text, prior)).fold(0.0, f32::max)
-            } else { 0.0 };
+                    .map(|prior| overlap(&old.text, prior)).fold(0.0, f32::max);
             overlap(&new.text,z) > previous + 0.00002
         });
         if collision { pages.push((index+1).to_string()); }
@@ -119,13 +119,22 @@ mod tests {
     fn protected_geometry_catches_new_text_on_seal_but_not_extra_lines_above() {
         let zone=Zone::new(0,[0.15,0.72],[0.85,0.76]);
         let line=|y| Zone::new(0,[0.2,y],[0.8,y+0.02]);
-        let before=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60)],objects:vec![zone]}] };
-        let harmless=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60),line(0.64),line(0.68)],objects:vec![zone]}] };
-        let collision=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60),line(0.73)],objects:vec![zone]}] };
+        let before=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60)],objects:vec![zone], ..Default::default()}] };
+        let harmless=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60),line(0.64),line(0.68)],objects:vec![zone], ..Default::default()}] };
+        let collision=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60),line(0.73)],objects:vec![zone], ..Default::default()}] };
         assert!(layout_warning(&before,&harmless,&[]).is_none());
         assert!(layout_warning(&before,&collision,&[]).is_some());
         assert!(layout_warning(&before,&collision,&[zone]).is_some());
         assert!(layout_warning(&collision,&collision,&[]).is_none());
+        assert!(layout_warning(&collision,&collision,&[zone]).is_none());
+        // Static signature overlaps the bottom edge in both source and output; only
+        // a new line flowing from above into the protected strip warrants review.
+        let signature=Zone::new(0,[0.65,0.756],[0.84,0.773]);
+        let fixed=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60),signature],objects:vec![zone],..Default::default()}] };
+        let wrapped=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60),line(0.65),line(0.69),signature],objects:vec![zone],..Default::default()}] };
+        let enters=PageLayout { pages:vec![PageGeometry{text:vec![line(0.60),line(0.735),signature],objects:vec![zone],..Default::default()}] };
+        assert!(layout_warning(&fixed,&wrapped,&[zone]).is_none());
+        assert!(layout_warning(&fixed,&enters,&[zone]).is_some());
         let extra=PageLayout { pages:vec![PageGeometry::default(),PageGeometry::default()] };
         assert!(layout_warning(&before,&extra,&[]).is_some());
     }

@@ -174,6 +174,7 @@ impl DocEditor {
             }
             ui.separator();
             ui.horizontal_wrapped(|ui| {
+                ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
                 for (label, cmd) in [("Отменить", "edit.undo"), ("Повторить", "edit.redo"), ("Жирный", "format.bold"),
                     ("Курсив", "format.italic"), ("Подчеркнуть", "format.underline")] {
                     if ui.button(label).clicked() { self.command(cmd, json!({}), true); }
@@ -191,6 +192,7 @@ impl DocEditor {
                 }
             });
             ui.horizontal_wrapped(|ui| {
+                ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
                 self.zoom.toolbar(ui,self.displayed_scale);
                 let pages = self.session.layout().pages.len();
                 if ui.add_enabled(self.page > 0, egui::Button::new("‹")).clicked() { self.page -= 1; self.image = None; self.image_failed = false; }
@@ -199,7 +201,7 @@ impl DocEditor {
                 if !self.fields.is_empty() {
                     ui.separator();
                     ui.label("Поле из таблицы");
-                    egui::ComboBox::from_id_salt("editor_merge_field").selected_text(&self.fields[self.field].0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("editor_merge_field").width(200.0).truncate().selected_text(&self.fields[self.field].0).show_ui(ui, |ui| {
                         for (index, (label, _, _)) in self.fields.iter().enumerate() {
                             ui.selectable_value(&mut self.field, index, label);
                         }
