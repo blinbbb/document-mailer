@@ -1599,19 +1599,36 @@ mod tests {
         app.tab = Tab::Mail;
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(920.0, 620.0));
         let mut step = |events| ctx.run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| app.draw(ctx));
-        let _ = step(vec![]);
+        let mut capture=crate::ui_snapshot::Capture::default();
+        let initial=step(vec![]);
+        capture.update(&initial.textures_delta); capture.free(&initial.textures_delta);
         let output = step(vec![]);
+        capture.update(&output.textures_delta);
+        if let Some(dir)=std::env::var_os("DOCUMENT_MAILER_UI_SNAPSHOT_DIR") {
+            capture.save(&ctx,&output,[920,620],&PathBuf::from(dir).join("queue-920x620.png"))?;
+        }
         let tree = output.platform_output.accesskit_update.context("Нет дерева доступности")?;
         let bounds = |label| tree.nodes.iter().find(|(_, node)| node.label() == Some(label))
-            .and_then(|(_, node)| node.bounds()).with_context(|| format!("Нет элемента {label}"));
-        let timing=bounds("Пауза между письмами")?;
+            .and_then(|(_, node)| node.bounds()).with_context(|| format!("Нет элемента {label}; доступны: {:?}",tree.nodes.iter().filter_map(|(_,n)|n.label()).collect::<Vec<_>>()));
+        let min=bounds("Минимальная пауза, секунды")?;
+        let max=bounds("Максимальная пауза, секунды")?;
         let send = bounds("Отправить письма (1)…")?;
-        assert!(timing.y1 <= send.y0 && timing.y1<=620.0, "Настройки паузы скрыты: {timing:?}");
+        for timing in [min,max] {
+            assert!(timing.y1 <= send.y0 && timing.y1<=620.0 && timing.x0>=0.0 && timing.x1<=920.0, "Настройки паузы скрыты: {timing:?}");
+        }
         assert!(send.y1 <= bounds("Открыть папку пакета")?.y0);
+        let min_point=egui::pos2(((min.x0+min.x1)*0.5) as f32,((min.y0+min.y1)*0.5) as f32);
+        let _=step(vec![egui::Event::PointerMoved(min_point),pointer(min_point,true)]);
+        let moved=min_point+egui::vec2(8.0,0.0);
+        let _=step(vec![egui::Event::PointerMoved(moved)]);
+        let _=step(vec![egui::Event::PointerMoved(moved+egui::vec2(6.0,0.0))]);
+        let _=step(vec![pointer(moved+egui::vec2(6.0,0.0),false)]);
         let point = egui::pos2(((send.x0 + send.x1) * 0.5) as f32, ((send.y0 + send.y1) * 0.5) as f32);
         let _ = step(vec![egui::Event::PointerMoved(point), pointer(point, true)]);
         let _ = step(vec![pointer(point, false)]);
         assert!(app.mail.modal_open());
+        let persisted=app.mail.delivery.runs()?.into_iter().find(|r|r.id=="batch").unwrap();
+        assert!(persisted.delay>12 && persisted.delay_max>=persisted.delay,"Пауза не сохранилась после изменения из интерфейса");
         assert_eq!(app.mail.delivery.entries("batch")?[0].state, "pending");
         Ok(())
     }

@@ -785,12 +785,14 @@ fn delay_controls(ui:&mut egui::Ui,min:&mut u16,max:&mut u16)->bool {
     ui.horizontal_wrapped(|ui| {
         ui.strong("Пауза между письмами");
         let from=ui.label("От");
-        ui.add(egui::DragValue::new(min).range(0..=3600).speed(1.0)).labelled_by(from.id)
+        let lower=ui.add(egui::DragValue::new(min).range(0..=3600).speed(1.0)).labelled_by(from.id)
             .on_hover_text("Минимальная пауза, секунды");
+        lower.widget_info(|| { let mut info=egui::WidgetInfo::drag_value(ui.is_enabled(),f64::from(*min)); info.label=Some("Минимальная пауза, секунды".into()); info });
         *max=(*max).clamp(*min,3600);
         let to=ui.label("до");
-        ui.add(egui::DragValue::new(max).range(*min..=3600).speed(1.0)).labelled_by(to.id)
+        let upper=ui.add(egui::DragValue::new(max).range(*min..=3600).speed(1.0)).labelled_by(to.id)
             .on_hover_text("Максимальная пауза, секунды");
+        upper.widget_info(|| { let mut info=egui::WidgetInfo::drag_value(ui.is_enabled(),f64::from(*max)); info.label=Some("Максимальная пауза, секунды".into()); info });
         ui.label("сек.");
     });
     old!=(*min,*max)

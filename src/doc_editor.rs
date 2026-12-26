@@ -300,6 +300,16 @@ mod tests {
         Ok(())
     }
 
+    fn type_in_field(editor:&mut DocEditor,ctx:&egui::Context,size:[u32;2],cap:&mut crate::ui_snapshot::Capture,label:&str,value:&str,commit:bool)->Result<()> {
+        click(editor,ctx,size,cap,label)?;
+        let key=|key,modifiers|egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers};
+        let o=frame(editor,ctx,size,cap,vec![key(egui::Key::A,egui::Modifiers::COMMAND),egui::Event::Text(value.into())]); cap.free(&o.textures_delta);
+        if commit {
+            let o=frame(editor,ctx,size,cap,vec![key(egui::Key::Enter,egui::Modifiers::NONE)]); cap.free(&o.textures_delta);
+        }
+        Ok(())
+    }
+
     #[test]
     fn word_style_ribbon_formats_the_real_docx_and_resizes() -> Result<()> {
         let dir=tempfile::tempdir()?;
@@ -325,6 +335,24 @@ mod tests {
         assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["size"],18.0);
         click(&mut editor,&ctx,size,&mut cap,"По центру")?;
         assert_eq!(wordcraft_engine::cmd::para::selection_para(&editor.session).align,wordcraft_doc::props::Align::Center);
+        // A direct click on the size list applies to the selected DOCX text.
+        click(&mut editor,&ctx,size,&mut cap,"Выбрать размер шрифта")?;
+        click(&mut editor,&ctx,size,&mut cap,"14")?;
+        assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["size"],14.0);
+        // Editable value fields commit with Enter, not by inserting a paragraph into the document.
+        type_in_field(&mut editor,&ctx,size,&mut cap,"Размер шрифта","18",true)?;
+        assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["size"],18.0);
+        type_in_field(&mut editor,&ctx,size,&mut cap,"Шрифт","Arial",true)?;
+        assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["font"],"Arial");
+        // Use the installed-family picker and its search field as a user would.
+        click(&mut editor,&ctx,size,&mut cap,"Выбрать шрифт из установленных")?;
+        type_in_field(&mut editor,&ctx,size,&mut cap,"Найти шрифт","Times New Roman",false)?;
+        click(&mut editor,&ctx,size,&mut cap,"Times New Roman")?;
+        assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["font"],"Times New Roman");
+        click(&mut editor,&ctx,size,&mut cap,"Цвет шрифта")?;
+        click(&mut editor,&ctx,size,&mut cap,"Красный")?;
+        assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["color"],"C00000");
+        assert_eq!(editor.session.selected_text().trim(),"Test formatting");
         // Keep a selected-text screenshot showing the active controls across real window sizes.
         let snapshot=std::env::var_os("DOCUMENT_MAILER_UI_SNAPSHOT_DIR").map(PathBuf::from);
         for [w,h] in [[1920,1080],[1223,752],[920,650],[840,600]] {
@@ -351,6 +379,7 @@ mod tests {
         assert_eq!(format["strike"],true);
         assert_eq!(format["size"],18.0);
         assert_eq!(format["font"],"Times New Roman");
+        assert_eq!(format["color"],"C00000");
         assert_eq!(reopened.selected_text().trim(),"Test formatting");
         Ok(())
     }

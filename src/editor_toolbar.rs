@@ -30,6 +30,7 @@ pub struct Toolbar {
     size: String,
     ruby: String,
     custom_rgb: [u8;3],
+    font_filter:String,
 }
 
 fn compact(ui: &mut Ui) {
@@ -50,6 +51,59 @@ fn icon(ui: &mut Ui, face: RichText, name: &str, on: bool) -> egui::Response {
         .selected(on).corner_radius(4));
     b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), on, name));
     b.on_hover_text(name)
+}
+
+// Paint controls whose Unicode glyphs are absent from some Windows fonts.
+fn undo_icon(ui:&mut Ui, redo:bool)->bool {
+    let name=if redo {"Повторить (Ctrl+Y)"} else {"Отменить (Ctrl+Z)"};
+    let b=icon(ui,RichText::new(" "),name,false);
+    let c=b.rect.center();
+    let dir=if redo {-1.0} else {1.0};
+    let point=|x:f32,y:f32| c+vec2(x*dir,y);
+    let color=if ui.is_enabled() {theme::INK} else {theme::MUTED.gamma_multiply(0.55)};
+    let stroke=Stroke::new(1.6,color);
+    ui.painter().add(egui::Shape::line(vec![point(-7.,-2.),point(1.,-2.),point(4.,-1.),point(6.,1.),point(6.,4.),point(3.,6.),point(-1.,6.)],stroke));
+    ui.painter().line_segment([point(-3.,-6.),point(-7.,-2.)],stroke);
+    ui.painter().line_segment([point(-7.,-2.),point(-3.,2.)],stroke);
+    b.clicked()
+}
+
+fn clear_icon(ui:&mut Ui)->bool {
+    let b=icon(ui,RichText::new("A  "),"Очистить форматирование",false);
+    let c=b.rect.center()+vec2(4.,4.);
+    let p=|x,y| c+vec2(x,y);
+    ui.painter().add(egui::Shape::convex_polygon(vec![p(-4.,0.),p(1.,-5.),p(6.,0.),p(1.,5.)],
+        Color32::from_rgb(204,105,145),Stroke::new(1.,theme::MUTED)));
+    b.clicked()
+}
+
+fn border_icon(ui:&mut Ui, active:bool)->bool {
+    let b=icon(ui,RichText::new("A"),"Рамка вокруг символов",active);
+    ui.painter().rect_stroke(egui::Rect::from_center_size(b.rect.center(),vec2(16.0,18.0)),1,
+        Stroke::new(1.2,if active {theme::ACCENT}else{theme::INK}),egui::StrokeKind::Inside);
+    b.clicked()
+}
+
+fn triangle(ui:&Ui, c:egui::Pos2, color:Color32) {
+    ui.painter().add(egui::Shape::convex_polygon(vec![c+vec2(-3.3,-1.7),c+vec2(3.3,-1.7),c+vec2(0.,2.6)],color,Stroke::NONE));
+}
+
+fn menu_icon<R>(ui:&mut Ui, face:&str, name:&str, circled:bool, body:impl FnOnce(&mut Ui)->R)->egui::Response {
+    // Use spaces only to allocate room, then paint the glyph and chevron ourselves.
+    let caption=if face.is_empty() {"   "} else if face.len()>1 {"         "} else {"       "};
+    let r=ui.menu_button(caption,body).response;
+    r.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,ui.is_enabled(),name));
+    let color=if name=="Текстовые эффекты" {theme::ACCENT} else {theme::INK};
+    let center=r.rect.center();
+    if face.is_empty() {
+        triangle(ui,center,theme::INK);
+    } else {
+        let c=center-vec2(4.,0.);
+        ui.painter().text(c,egui::Align2::CENTER_CENTER,face,egui::FontId::proportional(14.),color);
+        if circled { ui.painter().circle_stroke(c,9.,Stroke::new(1.1,color)); }
+        triangle(ui,egui::pos2(r.rect.right()-7.,center.y),theme::INK);
+    }
+    r.on_hover_text(name)
 }
 
 fn flag(state: &Value, key: &str) -> bool { state[key].as_bool().unwrap_or(false) }
@@ -77,7 +131,8 @@ fn hex_color(value: Option<&str>, fallback: Color32) -> Color32 {
 
 fn palette(ui: &mut Ui, label: &str, choices: &[(&str,&str,Color32)], current: Color32, reset_name: &str, reset: &str, custom: Option<&mut [u8;3]>) -> Option<String> {
     let mut picked = None;
-    let popup = ui.menu_button(label, |ui| {
+    let name=if reset=="none" {"Цвет выделения текста"} else {"Цвет шрифта"};
+    let r = menu_icon(ui,label,name,false, |ui| {
         ui.set_min_width(150.0);
         if ui.button(reset_name).clicked() { picked=Some(reset.to_owned()); ui.close_menu(); }
         ui.separator();
@@ -101,7 +156,6 @@ fn palette(ui: &mut Ui, label: &str, choices: &[(&str,&str,Color32)], current: C
             });
         }
     });
-    let r = popup.response;
     let bar = egui::Rect::from_center_size(r.rect.center_bottom()-vec2(4.,4.),vec2(16.,3.));
     ui.painter().rect_filled(bar,1,current);
     picked
@@ -118,10 +172,10 @@ impl Toolbar {
             compact(ui);
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(can_undo, |ui| {
-                    if text_icon(ui,"↶","Отменить (Ctrl+Z)",false) { action=Some(("edit.undo",json!({}))); }
+                    if undo_icon(ui,false) { action=Some(("edit.undo",json!({}))); }
                 });
                 ui.add_enabled_ui(can_redo, |ui| {
-                    if text_icon(ui,"↷","Повторить (Ctrl+Y)",false) { action=Some(("edit.redo",json!({}))); }
+                    if undo_icon(ui,true) { action=Some(("edit.redo",json!({}))); }
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -131,31 +185,35 @@ impl Toolbar {
                     if !ui.memory(|m|m.has_focus(id)) { self.font=font.to_owned(); }
                     let f=ui.add(egui::TextEdit::singleline(&mut self.font).id(id)
                         .desired_width(152.).hint_text("Шрифт")).on_hover_text("Шрифт · введите имя и нажмите Enter");
-                    f.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::TextEdit,ui.is_enabled(),"Шрифт"));
+                    f.widget_info(|| { let mut info=egui::WidgetInfo::text_edit(ui.is_enabled(),&self.font,&self.font); info.label=Some("Шрифт".into()); info });
                     if f.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)) && !self.font.trim().is_empty() {
                         action=Some(("format.font",json!({"name":self.font.trim()})));
                     }
-                    egui::ComboBox::from_id_salt("ribbon_fonts").width(18.).height(260.).selected_text("").show_ui(ui, |ui| {
+                    let list=egui::ComboBox::from_id_salt("ribbon_fonts").width(18.).height(260.).selected_text("").show_ui(ui, |ui| {
                         ui.set_min_width(190.);
-                        for family in wordcraft_fonts::FontDb::global().families() {
+                        let search=ui.add(egui::TextEdit::singleline(&mut self.font_filter).desired_width(180.).hint_text("Найти шрифт"));
+                        search.widget_info(||{ let mut info=egui::WidgetInfo::text_edit(ui.is_enabled(),&self.font_filter,&self.font_filter); info.label=Some("Найти шрифт".into()); info });
+                        let filter=self.font_filter.to_lowercase();
+                        for family in wordcraft_fonts::FontDb::global().families().into_iter().filter(|family|family.to_lowercase().contains(&filter)) {
                             if ui.selectable_label(font==family,&family).clicked() {
-                                action=Some(("format.font",json!({"name":family}))); ui.close_menu();
+                                action=Some(("format.font",json!({"name":family}))); self.font_filter.clear(); ui.close_menu();
                             }
                         }
                     }).response.on_hover_text("Выбрать шрифт из установленных");
+                    list.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::ComboBox,ui.is_enabled(),"Выбрать шрифт из установленных"));
                 });
                 ui.horizontal(|ui| {
                     let id=ui.make_persistent_id("ribbon_size_input");
                     if !ui.memory(|m|m.has_focus(id)) { self.size=size.clone(); }
                     let s=ui.add(egui::TextEdit::singleline(&mut self.size).id(id)
                         .desired_width(44.).hint_text("пт")).on_hover_text("Размер шрифта в пунктах · Enter");
-                    s.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::TextEdit,ui.is_enabled(),"Размер шрифта"));
+                    s.widget_info(|| { let mut info=egui::WidgetInfo::text_edit(ui.is_enabled(),&self.size,&self.size); info.label=Some("Размер шрифта".into()); info });
                     if s.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)) {
                         if let Ok(n)=self.size.trim().replace(',',".").parse::<f64>() && n.is_finite() && (1.0..=1638.0).contains(&n) {
                             action=Some(("format.size",json!({"size":n})));
                         }
                     }
-                    egui::ComboBox::from_id_salt("ribbon_sizes").width(18.).height(260.).selected_text("").show_ui(ui, |ui| {
+                    let list=egui::ComboBox::from_id_salt("ribbon_sizes").width(18.).height(260.).selected_text("").show_ui(ui, |ui| {
                         ui.set_min_width(64.);
                         for n in SIZES {
                             if ui.selectable_label(state["size"].as_f64()==Some(*n),n.to_string()).clicked() {
@@ -163,16 +221,17 @@ impl Toolbar {
                             }
                         }
                     }).response.on_hover_text("Выбрать размер шрифта");
+                    list.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::ComboBox,ui.is_enabled(),"Выбрать размер шрифта"));
                 });
                 for (symbol, tip, id) in [("A⁺","Увеличить шрифт","format.growFont"),("A⁻","Уменьшить шрифт","format.shrinkFont")] {
                     if text_icon(ui,symbol,tip,false) { action=Some((id,json!({}))); }
                 }
-                ui.menu_button("Aa ▾", |ui| {
+                menu_icon(ui,"Aa","Изменить регистр",false, |ui| {
                     for (label,mode) in [("Как в предложениях","sentence"),("все строчные","lower"),("ВСЕ ПРОПИСНЫЕ","upper"),("Каждое Слово","title"),("иЗМЕНИТЬ рЕГИСТР","toggle")] {
                         if ui.button(label).clicked() { action=Some(("format.changeCase",json!({"mode":mode}))); ui.close_menu(); }
                     }
-                }).response.on_hover_text("Изменить регистр");
-                if text_icon(ui,"A⌫","Очистить форматирование",false) { action=Some(("format.clear",json!({}))); }
+                });
+                if clear_icon(ui) { action=Some(("format.clear",json!({}))); }
                 ui.menu_button("Aᵃ", |ui| {
                     ui.label("Фонетическая подсказка над текстом");
                     ui.add(egui::TextEdit::singleline(&mut self.ruby).desired_width(160.).hint_text("Текст подсказки"));
@@ -190,36 +249,36 @@ impl Toolbar {
                 ] {
                     if icon(ui,face,tip,flag(state,key)).clicked() { action=Some((id,json!({}))); }
                 }
-                ui.menu_button("▾", |ui| {
+                menu_icon(ui,"","Виды подчёркивания",false,|ui| {
                     for (name,style) in [("Одинарное","single"),("Двойное","double"),("Толстое","thick"),("Пунктирное","dotted"),("Штриховое","dash"),("Волнистое","wave"),("Только слова","words")] {
                         if ui.button(name).clicked() { action=Some(("format.underline",json!({"style":style}))); ui.close_menu(); }
                     }
                     if ui.button("Нет подчёркивания").clicked() { action=Some(("format.underline",json!({"value":false}))); ui.close_menu(); }
-                }).response.on_hover_text("Виды подчёркивания");
+                });
                 for (face,tip,id,key) in [
                     (RichText::new("ab").strikethrough(),"Зачеркнуть","format.strikethrough","strike"),
                     (RichText::new("x₂"),"Нижний индекс","format.subscript","subscript"),
-                    (RichText::new("x²"),"Верхний индекс","format.superscript","superscript"),
-                    (RichText::new("▣"),"Рамка вокруг символов","format.border","border")
+                    (RichText::new("x²"),"Верхний индекс","format.superscript","superscript")
                 ] {
                     if icon(ui,face,tip,flag(state,key)).clicked() { action=Some((id,json!({}))); }
                 }
-                ui.menu_button("Ⓐ ▾", |ui| {
+                if border_icon(ui,flag(state,"border")) { action=Some(("format.border",json!({}))); }
+                menu_icon(ui,"A","Обрамление одного или двух символов",true,|ui| {
                     for (label,shape) in [("Круг","circle"),("Квадрат","square"),("Треугольник","triangle"),("Ромб","diamond")] {
                         if ui.button(label).clicked() { action=Some(("format.enclose",json!({"shape":shape}))); ui.close_menu(); }
                     }
                     if ui.button("Убрать обрамление").clicked() { action=Some(("format.enclose",json!({"shape":null}))); ui.close_menu(); }
-                }).response.on_hover_text("Обрамление одного или двух символов");
-                ui.menu_button(RichText::new("A ▾").strong().color(theme::ACCENT), |ui| {
+                });
+                menu_icon(ui,"A","Текстовые эффекты",false,|ui| {
                     for (label,style) in [("Контур","outlined"),("Полый","hollow"),("Градиент","gradient"),("Тень","shadowed"),("Свечение","glowing"),("Отражение","reflected"),("Закат","sunset")] {
                         if ui.button(label).clicked() { action=Some(("format.textEffects",json!({"style":style}))); ui.close_menu(); }
                     }
                     if ui.button("Убрать эффекты").clicked() { action=Some(("format.textEffects",json!({"clear":true}))); ui.close_menu(); }
-                }).response.on_hover_text("Текстовые эффекты");
-                if let Some(color)=palette(ui,"ab ▾",HIGHLIGHTS,hex_color(state["highlight"].as_str(),Color32::YELLOW),"Нет цвета","none",None) {
+                });
+                if let Some(color)=palette(ui,"ab",HIGHLIGHTS,hex_color(state["highlight"].as_str(),Color32::YELLOW),"Нет цвета","none",None) {
                     action=Some(("format.highlight",json!({"color":color})));
                 }
-                if let Some(color)=palette(ui,"A ▾",COLORS,hex_color(state["color"].as_str(),Color32::BLACK),"Автоматически","auto",Some(&mut self.custom_rgb)) {
+                if let Some(color)=palette(ui,"A",COLORS,hex_color(state["color"].as_str(),Color32::BLACK),"Автоматически","auto",Some(&mut self.custom_rgb)) {
                     action=Some(("format.color",json!({"color":color})));
                 }
                 ui.separator();
