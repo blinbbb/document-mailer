@@ -74,7 +74,7 @@ jobs:
 
   publish:
     # A release commit is an explicit request to publish, not every push to main.
-    # Review UI snapshots, including both editor entry points and row preview, before a release commit.
+    # Review UI snapshots, including populated template resizing, both editors and row preview, before releasing.
     if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release v')
     needs: windows
     runs-on: ubuntu-latest
