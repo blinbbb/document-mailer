@@ -1318,11 +1318,11 @@ impl Mailer {
             });
         } else {
             ui.horizontal_wrapped(|ui| { brand(ui); menu(self, ui); });
-            let available = ui.available_width();
-            let per_row = if available >= 630.0 { 6 } else { 3 };
-            for sections in Tab::ALL.chunks(per_row) {
-                ui.horizontal(|ui| tabs(self, ui, sections));
-            }
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().button_padding.x = 9.0;
+                ui.horizontal_wrapped(|ui| tabs(self, ui, &Tab::ALL));
+            });
         }
     }
 
@@ -1578,6 +1578,7 @@ mod tests {
         app.tab = Tab::Review;
         let snapshot_dir = std::env::var_os("DOCUMENT_MAILER_UI_SNAPSHOT_DIR").map(PathBuf::from);
         let mut capture = crate::ui_snapshot::Capture::default();
+        let mut layout_errors = Vec::new();
         for (width, height) in [(1366_u32, 768_u32), (1920,1080), (920,650)] {
             let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, height as f32));
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1596,16 +1597,21 @@ mod tests {
             let tree = output.platform_output.accesskit_update.as_ref().context("Нет дерева доступности PDF")?;
             let page = tree.nodes.iter().find(|(_, n)| n.label() == Some("Страница PDF-вложения"))
                 .and_then(|(_, n)| n.bounds()).context("PDF не отображается")?;
-            assert!(page.x0 >= 0.0 && page.y0 >= 0.0 && page.x1 <= width as f64 + 1.0 && page.y1 <= height as f64 + 1.0, "PDF обрезан при {width}x{height}: {page:?}");
-            assert!(page.x1 - page.x0 > 130.0 && page.y1 - page.y0 > 180.0, "PDF стал слишком маленьким при {width}x{height}: {page:?}");
+            if !(page.x0 >= 0.0 && page.y0 >= 0.0 && page.x1 <= width as f64 + 1.0 && page.y1 <= height as f64 + 1.0) {
+                layout_errors.push(format!("PDF обрезан при {width}x{height}: {page:?}"));
+            }
+            if !(page.x1 - page.x0 > 130.0 && page.y1 - page.y0 > 180.0) {
+                layout_errors.push(format!("PDF стал слишком маленьким при {width}x{height}: {page:?}"));
+            }
             if width >= 1366 {
                 let visible = tree.nodes.iter().filter(|(_, n)| n.label().is_some_and(|label| label.ends_with(".pdf") && label.contains("Получатель")))
                     .filter(|(_, n)| n.bounds().is_some_and(|b| b.y0 >= 0.0 && b.y1 <= height as f64 && b.x0 >= 0.0 && b.x1 <= width as f64)).count();
-                assert!(visible >= 5, "Видно только {visible} вложений при {width}x{height}");
+                if visible < 5 { layout_errors.push(format!("Видно только {visible} вложений при {width}x{height}")); }
             }
             if let Some(dir) = &snapshot_dir { capture.save(&ctx, &output, [width,height], &dir.join(format!("review-{width}x{height}.png")))?; }
             capture.free(&output.textures_delta);
         }
+        // Capture every viewport even if an earlier geometry assertion would have failed.
         // Take the other workspace screens with the same synthetic project, not private files.
         if let Some(dir) = &snapshot_dir {
             app.book = Some(Book { path: directory.path().join("Демо.xlsx"), sheets: vec![Sheet { name:"Получатели".into(), end:"C14".into() }], active:0,
@@ -1620,6 +1626,7 @@ mod tests {
                 capture.update(&output.textures_delta); capture.save(&ctx,&output,[1600,900],&dir.join(format!("{name}.png")))?; capture.free(&output.textures_delta);
             }
         }
+        ensure!(layout_errors.is_empty(), "{}", layout_errors.join("\n"));
         Ok(())
     }
 
