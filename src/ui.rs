@@ -1617,6 +1617,8 @@ mod tests {
             assert!(timing.y1 <= send.y0 && timing.y1<=620.0 && timing.x0>=0.0 && timing.x1<=920.0, "Настройки паузы скрыты: {timing:?}");
         }
         assert!(send.y1 <= bounds("Открыть папку пакета")?.y0);
+        let first_letter=bounds("2 · receiver@example.test")?;
+        assert!(first_letter.y1<=620.0, "Очередь закрыта верхними настройками: {first_letter:?}");
         let min_point=egui::pos2(((min.x0+min.x1)*0.5) as f32,((min.y0+min.y1)*0.5) as f32);
         let _=step(vec![egui::Event::PointerMoved(min_point),pointer(min_point,true)]);
         let moved=min_point+egui::vec2(8.0,0.0);

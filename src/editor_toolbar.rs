@@ -42,7 +42,7 @@ fn compact(ui: &mut Ui) {
     style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     style.visuals.widgets.hovered.weak_bg_fill = theme::PEACH;
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme::LINE);
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, theme::LINE);
 }
 
 fn icon(ui: &mut Ui, face: RichText, name: &str, on: bool) -> egui::Response {
@@ -60,8 +60,8 @@ fn undo_icon(ui:&mut Ui, redo:bool)->bool {
     let c=b.rect.center();
     let dir=if redo {-1.0} else {1.0};
     let point=|x:f32,y:f32| c+vec2(x*dir,y);
-    let color=if ui.is_enabled() {theme::INK} else {theme::MUTED.gamma_multiply(0.55)};
-    let stroke=Stroke::new(1.6,color);
+    let color=if ui.is_enabled() {theme::INK} else {Color32::from_rgb(153,163,179)};
+    let stroke=Stroke::new(1.6_f32,color);
     ui.painter().add(egui::Shape::line(vec![point(-7.,-2.),point(1.,-2.),point(4.,-1.),point(6.,1.),point(6.,4.),point(3.,6.),point(-1.,6.)],stroke));
     ui.painter().line_segment([point(-3.,-6.),point(-7.,-2.)],stroke);
     ui.painter().line_segment([point(-7.,-2.),point(-3.,2.)],stroke);
@@ -73,14 +73,14 @@ fn clear_icon(ui:&mut Ui)->bool {
     let c=b.rect.center()+vec2(4.,4.);
     let p=|x,y| c+vec2(x,y);
     ui.painter().add(egui::Shape::convex_polygon(vec![p(-4.,0.),p(1.,-5.),p(6.,0.),p(1.,5.)],
-        Color32::from_rgb(204,105,145),Stroke::new(1.,theme::MUTED)));
+        Color32::from_rgb(204,105,145),Stroke::new(1_f32,theme::MUTED)));
     b.clicked()
 }
 
 fn border_icon(ui:&mut Ui, active:bool)->bool {
     let b=icon(ui,RichText::new("A"),"Рамка вокруг символов",active);
     ui.painter().rect_stroke(egui::Rect::from_center_size(b.rect.center(),vec2(16.0,18.0)),1,
-        Stroke::new(1.2,if active {theme::ACCENT}else{theme::INK}),egui::StrokeKind::Inside);
+        Stroke::new(1.2_f32,if active {theme::ACCENT}else{theme::INK}),egui::StrokeKind::Inside);
     b.clicked()
 }
 
@@ -100,7 +100,7 @@ fn menu_icon<R>(ui:&mut Ui, face:&str, name:&str, circled:bool, body:impl FnOnce
     } else {
         let c=center-vec2(4.,0.);
         ui.painter().text(c,egui::Align2::CENTER_CENTER,face,egui::FontId::proportional(14.),color);
-        if circled { ui.painter().circle_stroke(c,9.,Stroke::new(1.1,color)); }
+        if circled { ui.painter().circle_stroke(c,9.,Stroke::new(1.1_f32,color)); }
         triangle(ui,egui::pos2(r.rect.right()-7.,center.y),theme::INK);
     }
     r.on_hover_text(name)
@@ -119,7 +119,7 @@ fn alignment(ui: &mut Ui, name: &str, index: usize, active: bool) -> bool {
         let w = if index == 3 { 15. } else { w };
         let x = match index { 0 | 3 => center.x-7.5, 1 => center.x-w/2., _=>center.x+7.5-w };
         let y = center.y-5.0+i as f32*3.4;
-        ui.painter().line_segment([egui::pos2(x,y),egui::pos2(x+w,y)], Stroke::new(1.35, if active { theme::ACCENT } else { theme::INK }));
+        ui.painter().line_segment([egui::pos2(x,y),egui::pos2(x+w,y)], Stroke::new(1.35_f32, if active { theme::ACCENT } else { theme::INK }));
     }
     b.clicked()
 }
@@ -139,7 +139,7 @@ fn palette(ui: &mut Ui, label: &str, choices: &[(&str,&str,Color32)], current: C
         for row in choices.chunks(5) {
             ui.horizontal(|ui| for (name, value, color) in row {
                 let r = ui.add(egui::Button::new(" ").fill(*color)
-                    .stroke(Stroke::new(1.0,theme::LINE)).min_size(vec2(24.0,24.0)))
+                    .stroke(Stroke::new(1.0_f32,theme::LINE)).min_size(vec2(24.0,24.0)))
                     .on_hover_text(*name);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button,ui.is_enabled(),*name));
                 if r.clicked() { picked=Some((*value).to_owned()); ui.close_menu(); }
@@ -166,7 +166,7 @@ impl Toolbar {
         let mut action = None;
         let font = state["font"].as_str().unwrap_or("");
         let size = state["size"].as_f64().map(|n| n.to_string()).unwrap_or_default();
-        egui::Frame::new().fill(theme::SOFT).stroke(Stroke::new(1.0,theme::LINE))
+        egui::Frame::new().fill(theme::SOFT).stroke(Stroke::new(1.0_f32,theme::LINE))
             .corner_radius(8).inner_margin(egui::Margin::symmetric(8,5)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             compact(ui);
@@ -189,14 +189,14 @@ impl Toolbar {
                     if f.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)) && !self.font.trim().is_empty() {
                         action=Some(("format.font",json!({"name":self.font.trim()})));
                     }
-                    let list=egui::ComboBox::from_id_salt("ribbon_fonts").width(18.).height(260.).selected_text("").show_ui(ui, |ui| {
+                    let list=egui::ComboBox::from_id_salt("ribbon_fonts").width(18.).height(260.).close_behavior(egui::popup::PopupCloseBehavior::CloseOnClickOutside).selected_text("").show_ui(ui, |ui| {
                         ui.set_min_width(190.);
                         let search=ui.add(egui::TextEdit::singleline(&mut self.font_filter).desired_width(180.).hint_text("Найти шрифт"));
                         search.widget_info(||{ let mut info=egui::WidgetInfo::text_edit(ui.is_enabled(),&self.font_filter,&self.font_filter); info.label=Some("Найти шрифт".into()); info });
                         let filter=self.font_filter.to_lowercase();
                         for family in wordcraft_fonts::FontDb::global().families().into_iter().filter(|family|family.to_lowercase().contains(&filter)) {
                             if ui.selectable_label(font==family,&family).clicked() {
-                                action=Some(("format.font",json!({"name":family}))); self.font_filter.clear(); ui.close_menu();
+                                action=Some(("format.font",json!({"name":family}))); self.font_filter.clear(); ui.memory_mut(|m|m.close_popup());
                             }
                         }
                     }).response.on_hover_text("Выбрать шрифт из установленных");
@@ -213,13 +213,16 @@ impl Toolbar {
                             action=Some(("format.size",json!({"size":n})));
                         }
                     }
-                    let list=egui::ComboBox::from_id_salt("ribbon_sizes").width(18.).height(260.).selected_text("").show_ui(ui, |ui| {
-                        ui.set_min_width(64.);
-                        for n in SIZES {
-                            if ui.selectable_label(state["size"].as_f64()==Some(*n),n.to_string()).clicked() {
-                                action=Some(("format.size",json!({"size":n}))); ui.close_menu();
+                    let list=egui::ComboBox::from_id_salt("ribbon_sizes").width(18.).height(300.).close_behavior(egui::popup::PopupCloseBehavior::CloseOnClickOutside).selected_text("").show_ui(ui, |ui| {
+                        ui.set_min_width(148.);
+                        egui::Grid::new("editor_size_grid").num_columns(3).spacing(vec2(8.,4.)).show(ui,|ui|{
+                            for (i,n) in SIZES.iter().enumerate() {
+                                if ui.selectable_label(state["size"].as_f64()==Some(*n),n.to_string()).clicked() {
+                                    action=Some(("format.size",json!({"size":n}))); ui.memory_mut(|m|m.close_popup());
+                                }
+                                if i%3==2 { ui.end_row(); }
                             }
-                        }
+                        });
                     }).response.on_hover_text("Выбрать размер шрифта");
                     list.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::ComboBox,ui.is_enabled(),"Выбрать размер шрифта"));
                 });

@@ -246,7 +246,7 @@ impl DocEditor {
                     }
                     if response.drag_stopped() { self.drag_start = None; }
                     if refocus { response.request_focus(); }
-                    else if response.has_focus() { self.input(ui); }
+                    else if response.has_focus() && !ui.memory(|m|m.any_popup_open()) { self.input(ui); }
                     let layout = self.session.layout();
                     for (page, rect) in layout.selection_rects(&self.session.doc, &self.session.sel.anchor, &self.session.sel.focus, self.session.page_hint) {
                         if page == self.page {
@@ -283,16 +283,18 @@ mod tests {
 
     fn bounds(output:&egui::FullOutput,label:&str)->Result<(f64,f64,f64,f64)> {
         let rect=output.platform_output.accesskit_update.as_ref()
-            .and_then(|tree|tree.nodes.iter().find(|(_,n)|n.label().is_some_and(|s|s.starts_with(label))))
+            .and_then(|tree|tree.nodes.iter().find(|(_,n)|n.label()==Some(label)).or_else(||tree.nodes.iter().find(|(_,n)|n.label().is_some_and(|s|s.starts_with(label)))))
             .and_then(|(_,n)|n.bounds()).with_context(||format!("Нет элемента {label}"))?;
         Ok((rect.x0,rect.y0,rect.x1,rect.y1))
     }
 
     fn click(editor:&mut DocEditor,ctx:&egui::Context,size:[u32;2],cap:&mut crate::ui_snapshot::Capture,label:&str)->Result<()> {
+        let settled=frame(editor,ctx,size,cap,vec![]); cap.free(&settled.textures_delta);
         let o=frame(editor,ctx,size,cap,vec![]);
         let (x0,y0,x1,y1)=bounds(&o,label)?;
         cap.free(&o.textures_delta);
         let pos=egui::pos2(((x0+x1)/2.) as f32,((y0+y1)/2.) as f32);
+        let hovered=frame(editor,ctx,size,cap,vec![egui::Event::PointerMoved(pos)]); cap.free(&hovered.textures_delta);
         for pressed in [true,false] {
             let o=frame(editor,ctx,size,cap,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
             cap.free(&o.textures_delta);
@@ -337,6 +339,11 @@ mod tests {
         assert_eq!(wordcraft_engine::cmd::para::selection_para(&editor.session).align,wordcraft_doc::props::Align::Center);
         // A direct click on the size list applies to the selected DOCX text.
         click(&mut editor,&ctx,size,&mut cap,"Выбрать размер шрифта")?;
+        let snap=frame(&mut editor,&ctx,size,&mut cap,vec![]);
+        if let Some(dir)=std::env::var_os("DOCUMENT_MAILER_UI_SNAPSHOT_DIR") {
+            cap.save(&ctx,&snap,size,&PathBuf::from(dir).join("ribbon-size-menu.png"))?;
+        }
+        cap.free(&snap.textures_delta);
         click(&mut editor,&ctx,size,&mut cap,"14")?;
         assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["size"],14.0);
         // Editable value fields commit with Enter, not by inserting a paragraph into the document.
@@ -347,6 +354,11 @@ mod tests {
         // Use the installed-family picker and its search field as a user would.
         click(&mut editor,&ctx,size,&mut cap,"Выбрать шрифт из установленных")?;
         type_in_field(&mut editor,&ctx,size,&mut cap,"Найти шрифт","Times New Roman",false)?;
+        let snap=frame(&mut editor,&ctx,size,&mut cap,vec![]);
+        if let Some(dir)=std::env::var_os("DOCUMENT_MAILER_UI_SNAPSHOT_DIR") {
+            cap.save(&ctx,&snap,size,&PathBuf::from(dir).join("ribbon-font-menu.png"))?;
+        }
+        cap.free(&snap.textures_delta);
         click(&mut editor,&ctx,size,&mut cap,"Times New Roman")?;
         assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["font"],"Times New Roman");
         click(&mut editor,&ctx,size,&mut cap,"Цвет шрифта")?;

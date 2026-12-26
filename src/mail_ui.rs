@@ -121,14 +121,26 @@ impl Screen {
         let mut result = None;
         let mut prepare = false;
         let mut review = false;
-        theme::page(ui, "Отправка писем", "Проверьте адресатов и отправьте готовые письма.");
-        theme::card(ui, |ui| {
+        let short=ui.ctx().screen_rect().height()<750.0;
+        if short {
+            ui.label(egui::RichText::new("Отправка писем").size(23.0).strong());
+            ui.spacing_mut().item_spacing.y=4.0;
+            ui.spacing_mut().button_padding=egui::vec2(8.0,4.0);
+            ui.spacing_mut().interact_size=egui::vec2(28.0,27.0);
+        } else {
+            theme::page(ui, "Отправка писем", "Проверьте адресатов и отправьте готовые письма.");
+        }
+        let card=egui::Frame::new().fill(theme::SURFACE)
+            .stroke(egui::Stroke::new(1.0_f32,theme::LINE)).corner_radius(11)
+            .inner_margin(if short { egui::Margin::same(8) } else {egui::Margin::same(14)});
+        card.show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             if !self.runs.is_empty() {
                 let mut next = self.active.clone();
                 let title = self.active_run().map(|run| run.label.as_str()).unwrap_or("Выберите пакет");
                 ui.horizontal_wrapped(|ui| {
                     let label = ui.label("Пакет для отправки");
-                    egui::ComboBox::from_id_salt("run").selected_text(title).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("run").width(if short {220.0}else{320.0}).truncate().selected_text(title).show_ui(ui, |ui| {
                         for run in &self.runs {
                             ui.selectable_value(&mut next, Some(run.id.clone()), &run.label);
                         }
@@ -139,7 +151,7 @@ impl Screen {
                 }
             }
             if let Some(run) = self.active_run().cloned() {
-                ui.separator();
+                if !short { ui.separator(); }
                 let mut min=run.delay;
                 let mut max=run.delay_max;
                 let changed=ui.add_enabled_ui(self.worker.is_none() && !preparing, |ui| {
@@ -155,7 +167,7 @@ impl Screen {
                         Err(error)=>result=Some(Err(error)),
                     }
                 }
-                ui.label(egui::RichText::new("Настройка сохраняется для выбранного пакета. Во время отправки изменить её нельзя.").small().color(theme::MUTED));
+                if !short { ui.label(egui::RichText::new("Настройка сохраняется для выбранного пакета. Во время отправки изменить её нельзя.").small().color(theme::MUTED)); }
             }
             let ready = self.ready_to_send();
             ui.horizontal_wrapped(|ui| {
