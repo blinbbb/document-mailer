@@ -1,5 +1,5 @@
 //! In-app paginated DOCX editing. WordCraft maintains the document model, formatting and undo.
-use crate::{office, theme};
+use crate::{editor_toolbar::Toolbar, office, theme};
 use anyhow::{Context, Result};
 use eframe::egui::{self};
 use serde_json::{Value, json};
@@ -34,8 +34,7 @@ pub struct DocEditor {
     error: Option<String>,
     zoom: DocumentZoom,
     displayed_scale: f32,
-    font_size: f32,
-    font_name: String,
+    toolbar: Toolbar,
     drag_start: Option<egui::Vec2>,
     confirm_cancel: bool,
     image_failed: bool,
@@ -47,7 +46,7 @@ pub struct DocEditor {
 impl DocEditor {
     pub fn open(path: &Path) -> Result<Self> {
         Ok(Self { session: office::open_word(path)?, source: path.to_owned(), page: 0,
-            image: None, error: None, zoom: DocumentZoom::default(), displayed_scale:1.0, font_size: 12.0, font_name: "Times New Roman".into(), drag_start: None, confirm_cancel: false,
+            image: None, error: None, zoom: DocumentZoom::default(), displayed_scale:1.0, toolbar: Toolbar::default(), drag_start: None, confirm_cancel: false,
             image_failed: false, fields: Vec::new(), field: 0, bindings: BTreeMap::new() })
     }
 
@@ -129,6 +128,8 @@ impl DocEditor {
                         (A, true) => Some("select.all"), (Z, true) if modifiers.shift => Some("edit.redo"),
                         (Z, true) => Some("edit.undo"), (Y, true) => Some("edit.redo"),
                         (B, true) => Some("format.bold"), (I, true) => Some("format.italic"), (U, true) => Some("format.underline"),
+                        (L, true) => Some("para.alignLeft"), (E, true) => Some("para.alignCenter"),
+                        (R, true) => Some("para.alignRight"), (J, true) => Some("para.justify"),
                         (ArrowLeft, true) => Some("caret.wordLeft"), (ArrowRight, true) => Some("caret.wordRight"),
                         (ArrowLeft, false) => Some("caret.left"), (ArrowRight, false) => Some("caret.right"),
                         (ArrowUp, false) => Some("caret.up"), (ArrowDown, false) => Some("caret.down"),
@@ -155,11 +156,10 @@ impl DocEditor {
             .inner_margin(egui::Margin::same(12))).show(ctx, |ui| {
             ui.set_min_size(ui.available_size());
             ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.heading("Редактор DOCX");
-                    ui.label(egui::RichText::new(&title).color(theme::MUTED));
-                    if self.session.dirty { theme::status(ui, "Не сохранено", theme::AMBER, theme::AMBER_BG); }
-                });
+                ui.label(egui::RichText::new("Редактор DOCX").size(21.0).strong());
+                ui.add(egui::Label::new(egui::RichText::new(&title).color(theme::MUTED))
+                    .truncate().selectable(false)).on_hover_text(&title);
+                if self.session.dirty { theme::status(ui, "Не сохранено", theme::AMBER, theme::AMBER_BG); }
                 if theme::primary(ui, true, "Сохранить правки").clicked() { action = Some(EditorAction::Save); }
                 if ui.button("← Закрыть").clicked() {
                     if self.session.dirty { self.confirm_cancel = true; } else { action = Some(EditorAction::Cancel); }
@@ -172,27 +172,22 @@ impl DocEditor {
                     if ui.button("Продолжить редактирование").clicked() { self.confirm_cancel = false; }
                 });
             }
-            ui.separator();
+            let state=wordcraft_engine::cmd::format::cached_state(&self.session);
+            let paragraph=wordcraft_engine::cmd::para::selection_para(&self.session);
+            use wordcraft_doc::props::Align;
+            let align=match paragraph.align.visual(paragraph.bidi) {
+                Align::Left=>0, Align::Center=>1, Align::Right=>2, Align::Justify=>3, _=>4,
+            };
+            let mut refocus=false;
+            if let Some((id, params))=self.toolbar.show(ui,&state,align,self.session.can_undo(),self.session.can_redo()) {
+                self.command(id,params,true);
+                refocus=true;
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
-                for (label, cmd) in [("Отменить", "edit.undo"), ("Повторить", "edit.redo"), ("Жирный", "format.bold"),
-                    ("Курсив", "format.italic"), ("Подчеркнуть", "format.underline")] {
-                    if ui.button(label).clicked() { self.command(cmd, json!({}), true); }
-                }
-                ui.add(egui::DragValue::new(&mut self.font_size).range(6.0..=96.0).suffix(" пт"));
-                if ui.button("Размер").clicked() { self.command("format.size", json!({"size": self.font_size}), true); }
-                ui.separator();
-                ui.label("Шрифт");
-                ui.add(egui::TextEdit::singleline(&mut self.font_name).desired_width(150.0));
-                if ui.button("Применить").clicked() && !self.font_name.trim().is_empty() {
-                    self.command("format.font", json!({"name": self.font_name.trim()}), true);
-                }
-                for (label, cmd) in [("Слева", "para.alignLeft"), ("По центру", "para.alignCenter"), ("Справа", "para.alignRight")] {
-                    if ui.button(label).clicked() { self.command(cmd, json!({}), true); }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
+                ui.spacing_mut().item_spacing=egui::vec2(4.0,4.0);
+                ui.spacing_mut().button_padding=egui::vec2(7.0,4.0);
+                ui.spacing_mut().interact_size=egui::vec2(28.0,28.0);
                 self.zoom.toolbar(ui,self.displayed_scale);
                 let pages = self.session.layout().pages.len();
                 if ui.add_enabled(self.page > 0, egui::Button::new("‹")).clicked() { self.page -= 1; self.image = None; self.image_failed = false; }
@@ -209,11 +204,11 @@ impl DocEditor {
                     if ui.button("Вставить поле").on_hover_text("Вставить вместо выделения или в позицию курсора").clicked() {
                         let (_, tag, column) = self.fields[self.field].clone();
                         self.command("text.insert", json!({"text": tag, "raw": true}), true);
-                        if self.error.is_none() { self.bindings.insert(tag, column); }
+                        if self.error.is_none() { self.bindings.insert(tag, column); refocus=true; }
                     }
                 }
             });
-            ui.label(egui::RichText::new("Щёлкните на странице и печатайте. Выделение мышью, стрелки и Ctrl+C/V/X/Z.").small().color(theme::MUTED));
+            // Keep the editing canvas tall; usage hints live on the page/toolbar tooltips.
             if self.image.is_none() && !self.image_failed { self.render(ui.ctx()); }
             if let Some(error) = &self.error { ui.colored_label(theme::ACCENT, error); }
             if self.image_failed && ui.button("Повторить просмотр страницы").clicked() { self.image_failed = false; self.error = None; }
@@ -230,6 +225,7 @@ impl DocEditor {
                     ui.painter().rect_filled(paper.translate(egui::vec2(0.0, 3.0)), 1, theme::LINE);
                     let response = ui.put(paper, egui::Image::new(&image.handle).fit_to_exact_size(drawn).sense(egui::Sense::click_and_drag())
                         .alt_text("Редактируемая страница DOCX"));
+                    let response=response.on_hover_text("Щёлкните на странице и печатайте. Выделение мышью, Ctrl+C/V/X/Z.");
                     let point = |pos: egui::Pos2| (response.rect.clamp(pos) - response.rect.min) / scale;
                     if response.clicked() && let Some(pos) = response.interact_pointer_pos() {
                         response.request_focus();
@@ -249,7 +245,8 @@ impl DocEditor {
                         self.command("caret.set", json!({"page": self.page, "x": p.x, "y": p.y, "extend": true}), false);
                     }
                     if response.drag_stopped() { self.drag_start = None; }
-                    if response.has_focus() { self.input(ui); }
+                    if refocus { response.request_focus(); }
+                    else if response.has_focus() { self.input(ui); }
                     let layout = self.session.layout();
                     for (page, rect) in layout.selection_rects(&self.session.doc, &self.session.sel.anchor, &self.session.sel.focus, self.session.page_hint) {
                         if page == self.page {
@@ -274,6 +271,89 @@ impl DocEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn frame(editor:&mut DocEditor,ctx:&egui::Context,size:[u32;2],cap:&mut crate::ui_snapshot::Capture,events:Vec<egui::Event>)->egui::FullOutput {
+        let o=ctx.run(egui::RawInput{
+            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(size[0] as f32,size[1] as f32))),
+            max_texture_side:Some(4096),events,..Default::default()
+        },|ctx| { editor.show(ctx); });
+        cap.update(&o.textures_delta);
+        o
+    }
+
+    fn bounds(output:&egui::FullOutput,label:&str)->Result<(f64,f64,f64,f64)> {
+        let rect=output.platform_output.accesskit_update.as_ref()
+            .and_then(|tree|tree.nodes.iter().find(|(_,n)|n.label().is_some_and(|s|s.starts_with(label))))
+            .and_then(|(_,n)|n.bounds()).with_context(||format!("Нет элемента {label}"))?;
+        Ok((rect.x0,rect.y0,rect.x1,rect.y1))
+    }
+
+    fn click(editor:&mut DocEditor,ctx:&egui::Context,size:[u32;2],cap:&mut crate::ui_snapshot::Capture,label:&str)->Result<()> {
+        let o=frame(editor,ctx,size,cap,vec![]);
+        let (x0,y0,x1,y1)=bounds(&o,label)?;
+        cap.free(&o.textures_delta);
+        let pos=egui::pos2(((x0+x1)/2.) as f32,((y0+y1)/2.) as f32);
+        for pressed in [true,false] {
+            let o=frame(editor,ctx,size,cap,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+            cap.free(&o.textures_delta);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn word_style_ribbon_formats_the_real_docx_and_resizes() -> Result<()> {
+        let dir=tempfile::tempdir()?;
+        let path=dir.path().join("Демо.docx");
+        office::make_text_fixture(&path,"Test formatting")?;
+        let mut editor=DocEditor::open(&path)?;
+        let ctx=egui::Context::default();
+        ctx.enable_accesskit(); theme::install_fonts(&ctx); theme::Appearance::default().apply(&ctx);
+        let mut cap=crate::ui_snapshot::Capture::default();
+        let size=[1223,752];
+        editor.zoom=DocumentZoom::Page;
+        editor.command("select.all",json!({}),false);
+        editor.command("format.font",json!({"name":"Times New Roman"}),false);
+        editor.command("format.size",json!({"size":16}),false);
+        let o=frame(&mut editor,&ctx,size,&mut cap,vec![]); cap.free(&o.textures_delta);
+        click(&mut editor,&ctx,size,&mut cap,"Жирный")?;
+        assert!(wordcraft_engine::cmd::format::state(&editor.session)["bold"].as_bool().unwrap_or(false));
+        click(&mut editor,&ctx,size,&mut cap,"Курсив")?;
+        assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["italic"],true);
+        click(&mut editor,&ctx,size,&mut cap,"Зачеркнуть")?;
+        assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["strike"],true);
+        click(&mut editor,&ctx,size,&mut cap,"Увеличить шрифт")?;
+        assert_eq!(wordcraft_engine::cmd::format::state(&editor.session)["size"],18.0);
+        click(&mut editor,&ctx,size,&mut cap,"По центру")?;
+        assert_eq!(wordcraft_engine::cmd::para::selection_para(&editor.session).align,wordcraft_doc::props::Align::Center);
+        // Keep a selected-text screenshot showing the active controls across real window sizes.
+        let snapshot=std::env::var_os("DOCUMENT_MAILER_UI_SNAPSHOT_DIR").map(PathBuf::from);
+        for [w,h] in [[1920,1080],[1223,752],[920,650],[840,600]] {
+            let size=[w,h];
+            let settle=frame(&mut editor,&ctx,size,&mut cap,vec![]); cap.free(&settle.textures_delta);
+            let o=frame(&mut editor,&ctx,size,&mut cap,vec![]);
+            if let Some(dir)=&snapshot { cap.save(&ctx,&o,size,&dir.join(format!("ribbon-{w}x{h}.png")))?; }
+            let (x0,y0,x1,y1)=bounds(&o,"Редактируемая страница DOCX")?;
+            assert!(x0>=0.0 && y0>=0.0 && x1<=f64::from(w)+1. && y1<=f64::from(h)+1. && y1-y0>=250.0,
+                "Страница редактора обрезана при {w}x{h}: {x0},{y0},{x1},{y1}");
+            for label in ["Шрифт","Размер шрифта","Жирный","Верхний индекс","Зачеркнуть","По центру"] {
+                let (x0,y0,x1,y1)=bounds(&o,label)?;
+                assert!(x0>=0.0 && y0>=0.0 && x1<=f64::from(w)+1. && y1<=f64::from(h)+1. && x1>x0 && y1>y0,
+                    "Панель: {label} обрезана при {w}x{h}");
+            }
+            cap.free(&o.textures_delta);
+        }
+        editor.save()?;
+        let mut reopened=office::open_word(&path)?;
+        office::word_command(&mut reopened,"select.all",&json!({}))?;
+        let format=wordcraft_engine::cmd::format::state(&reopened);
+        assert_eq!(format["bold"],true);
+        assert_eq!(format["italic"],true);
+        assert_eq!(format["strike"],true);
+        assert_eq!(format["size"],18.0);
+        assert_eq!(format["font"],"Times New Roman");
+        assert_eq!(reopened.selected_text().trim(),"Test formatting");
+        Ok(())
+    }
 
     #[test]
     fn edits_are_kept_in_wordcraft_and_saved_only_on_commit() -> Result<()> {

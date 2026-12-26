@@ -7,6 +7,7 @@ mod office;
 mod geometry;
 mod pdf_preview;
 mod doc_editor;
+mod editor_toolbar;
 mod project;
 mod theme;
 mod ui;

@@ -270,14 +270,7 @@ impl Mailer {
     }
 
     fn with_mail(ctx: &EguiContext, mail: mail_ui::Screen) -> Result<Self> {
-        let mut fonts = egui::FontDefinitions::default();
-        if let Some(windows) = std::env::var_os("WINDIR")
-            && let Ok(font) = std::fs::read(PathBuf::from(windows).join("Fonts/segoeui.ttf")) {
-            fonts.font_data.insert("Segoe UI".into(), egui::FontData::from_owned(font).into());
-            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Segoe UI".into());
-            fonts.families.entry(egui::FontFamily::Monospace).or_default().push("Segoe UI".into());
-        }
-        ctx.set_fonts(fonts);
+        theme::install_fonts(ctx);
         let appearance: theme::Appearance = std::fs::read(mail.delivery.root.join("display.json"))
             .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         appearance.apply(ctx);
@@ -971,6 +964,10 @@ impl Mailer {
             if self.output_mail && !complete_draft { ui.label("Выберите столбцы адресатов и заполните тему письма ниже."); }
         });
         if self.output_mail {
+            theme::card(ui, |ui| {
+                ui.add_enabled_ui(self.job.is_none(), |ui| mail_ui::draft_delay_controls(ui,&mut self.draft));
+                ui.label(RichText::new("Случайная задержка применяется между письмами. Её можно изменить и после подготовки пакета, на вкладке «Отправка».").small().color(theme::MUTED));
+            });
             if let Some(result) = theme::card(ui, |ui| {
                 egui::CollapsingHeader::new("Адресаты и текст письма").default_open(!complete_draft)
                     .show(ui, |ui| self.mail.draft_ui(ui, &mut self.draft, &headers)).body_returned.flatten()
@@ -1607,7 +1604,9 @@ mod tests {
         let tree = output.platform_output.accesskit_update.context("Нет дерева доступности")?;
         let bounds = |label| tree.nodes.iter().find(|(_, node)| node.label() == Some(label))
             .and_then(|(_, node)| node.bounds()).with_context(|| format!("Нет элемента {label}"));
+        let timing=bounds("Пауза между письмами")?;
         let send = bounds("Отправить письма (1)…")?;
+        assert!(timing.y1 <= send.y0 && timing.y1<=620.0, "Настройки паузы скрыты: {timing:?}");
         assert!(send.y1 <= bounds("Открыть папку пакета")?.y0);
         let point = egui::pos2(((send.x0 + send.x1) * 0.5) as f32, ((send.y0 + send.y1) * 0.5) as f32);
         let _ = step(vec![egui::Event::PointerMoved(point), pointer(point, true)]);
@@ -1707,6 +1706,8 @@ mod tests {
             app.book = Some(Book { path: directory.path().join("Демо.xlsx"), sheets: vec![Sheet { name:"Получатели".into(), end:"C14".into() }], active:0,
                 cells: std::iter::once(vec!["ФИО".into(),"Email".into(),"Номинация".into()]).chain((1..=13).map(|i|vec![format!("Получатель {i:02}"),format!("recipient{i}@example.test"),"Участник".into()])).collect(), edits:BTreeMap::new(),header:0,row:1 });
             app.docs[0] = Some(Doc::open(&app.office, &ctx, doc)?);
+            app.draft.subject="Демонстрационное письмо".into();
+            app.draft.recipients.insert(1);
             for (tab,name) in [(Tab::Data,"table"),(Tab::Templates,"template"),(Tab::Output,"generate"),(Tab::Mail,"queue")]{
                 app.tab = tab;
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,900.0));

@@ -138,6 +138,25 @@ impl Screen {
                     result = Some(self.select_run(next).map(|_| String::new()));
                 }
             }
+            if let Some(run) = self.active_run().cloned() {
+                ui.separator();
+                let mut min=run.delay;
+                let mut max=run.delay_max;
+                let changed=ui.add_enabled_ui(self.worker.is_none() && !preparing, |ui| {
+                    delay_controls(ui,&mut min,&mut max)
+                }).inner;
+                if changed {
+                    match self.delivery.set_run_delay(&run.id,min,max) {
+                        Ok(()) => {
+                            if let Some(current)=self.runs.iter_mut().find(|r|r.id==run.id) {
+                                current.delay=min; current.delay_max=max;
+                            }
+                        }
+                        Err(error)=>result=Some(Err(error)),
+                    }
+                }
+                ui.label(egui::RichText::new("Настройка сохраняется для выбранного пакета. Во время отправки изменить её нельзя.").small().color(theme::MUTED));
+            }
             let ready = self.ready_to_send();
             ui.horizontal_wrapped(|ui| {
                 let label = if ready == 0 { "Отправить письма…".into() } else { format!("Отправить письма ({ready})…") };
@@ -198,6 +217,7 @@ impl Screen {
                 });
                 if action == Action::Send && let Some(run) = self.active_run() {
                     ui.strong(format!("{} · к отправке {}", run.label, self.ready_to_send()));
+                    ui.label(format!("Пауза между письмами: {}–{} с",run.delay,run.delay_max));
                 }
                 let label = ui.label("Мастер-пароль");
                 ui.add(egui::TextEdit::singleline(&mut *self.master).password(true)).labelled_by(label.id);
@@ -751,6 +771,31 @@ fn input(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.end_row();
 }
 
+/// Keep the timing visible independently of the collapsed address/message editor.
+pub(crate) fn draft_delay_controls(ui:&mut egui::Ui,draft:&mut Draft) {
+    let (mut min,mut max)=draft.delay_bounds();
+    if delay_controls(ui,&mut min,&mut max) {
+        draft.delay=min;
+        draft.delay_max=Some(max);
+    }
+}
+
+fn delay_controls(ui:&mut egui::Ui,min:&mut u16,max:&mut u16)->bool {
+    let old=(*min,*max);
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Пауза между письмами");
+        let from=ui.label("От");
+        ui.add(egui::DragValue::new(min).range(0..=3600).speed(1.0)).labelled_by(from.id)
+            .on_hover_text("Минимальная пауза, секунды");
+        *max=(*max).clamp(*min,3600);
+        let to=ui.label("до");
+        ui.add(egui::DragValue::new(max).range(*min..=3600).speed(1.0)).labelled_by(to.id)
+            .on_hover_text("Максимальная пауза, секунды");
+        ui.label("сек.");
+    });
+    old!=(*min,*max)
+}
+
 fn draft_form(ui: &mut egui::Ui, draft: &mut Draft, headers: &[String], signature: &mut String) -> bool {
     if headers.is_empty() { ui.label("Откройте XLSX, чтобы выбрать столбцы."); }
     ui.label("Столбцы с адресами");
@@ -800,16 +845,6 @@ fn draft_form(ui: &mut egui::Ui, draft: &mut Draft, headers: &[String], signatur
     ui.add(egui::TextEdit::multiline(signature).desired_width(ui.available_width())
         .desired_rows(3).hint_text("Имя, должность и контакты")).labelled_by(label.id);
     let save_signature = ui.button("Сохранить подпись на этом ПК").clicked();
-    ui.horizontal(|ui| {
-        ui.label("Случайная пауза между письмами, сек.");
-        let (_, max) = draft.delay_bounds();
-        let from = ui.label("От");
-        ui.add(egui::DragValue::new(&mut draft.delay).range(0..=3600)).labelled_by(from.id);
-        let upper = draft.delay_max.get_or_insert(max);
-        *upper = (*upper).max(draft.delay);
-        let to = ui.label("До");
-        ui.add(egui::DragValue::new(upper).range(draft.delay..=3600)).labelled_by(to.id);
-    });
     save_signature
 }
 

@@ -166,6 +166,15 @@ impl Delivery {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Update one existing batch, without changing recipients, message states or attachments.
+    pub fn set_run_delay(&self, run: &str, min: u16, max: u16) -> Result<()> {
+        ensure!(min <= max && max <= 3600, "Пауза должна быть от 0 до 3600 секунд");
+        let db=connect(&self.root)?;
+        ensure!(db.execute("UPDATE runs SET delay=?1, delay_max=?2 WHERE id=?3",
+            params![min,max,run])? == 1, "Пакет не найден");
+        Ok(())
+    }
+
     pub fn entries(&self, run: &str) -> Result<Vec<Entry>> { entries(&self.root, run, false) }
 
     pub fn review_files(&self) -> Result<Vec<ReviewFile>> { self.reviewable_files(false) }
@@ -454,6 +463,29 @@ mod tests {
         let transport = SmtpTransport::builder_dangerous("127.0.0.1").port(port)
             .timeout(Some(Duration::from_secs(5))).build();
         Ok((transport, worker))
+    }
+
+    #[test]
+    fn run_delay_change_is_persisted_for_only_the_selected_batch() -> Result<()> {
+        let dir=tempfile::tempdir()?;
+        let delivery=Delivery::open_at(dir.path().to_owned())?;
+        let letter=Letter{row:1,recipients:vec!["example@example.test".into()],subject:"Test".into(),body:String::new()};
+        for id in ["first","second"] {
+            stage(&delivery.root,&Run{id:id.into(),profile:"test".into(),folder:dir.path().to_owned(),
+                delay:12,delay_max:22,label:id.into()},&[(letter.clone(),"sample.pdf".into(),None)])?;
+        }
+        let entry=delivery.entries("first")?[0].clone();
+        delivery.set_run_delay("first",7,11)?;
+        let runs=delivery.runs()?;
+        let first=runs.iter().find(|r|r.id=="first").unwrap();
+        let second=runs.iter().find(|r|r.id=="second").unwrap();
+        assert_eq!((first.delay,first.delay_max),(7,11));
+        assert_eq!((second.delay,second.delay_max),(12,22));
+        assert!(delivery.set_run_delay("first",12,5).is_err());
+        assert!(delivery.set_run_delay("not-found",1,2).is_err());
+        let again=delivery.entries("first")?[0].clone();
+        assert_eq!((again.id,again.state,again.message_id),(entry.id,entry.state,entry.message_id));
+        Ok(())
     }
 
     #[test]

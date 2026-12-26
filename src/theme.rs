@@ -19,6 +19,17 @@ pub const GREEN_BG: Color32 = Color32::from_rgb(221, 246, 232);
 pub const AMBER: Color32 = Color32::from_rgb(128, 71, 8);
 pub const AMBER_BG: Color32 = Color32::from_rgb(255, 239, 208);
 
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    if let Some(windows) = std::env::var_os("WINDIR")
+        && let Ok(font) = std::fs::read(std::path::PathBuf::from(windows).join("Fonts/segoeui.ttf")) {
+        fonts.font_data.insert("Segoe UI".into(), egui::FontData::from_owned(font).into());
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Segoe UI".into());
+        fonts.families.entry(egui::FontFamily::Monospace).or_default().push("Segoe UI".into());
+    }
+    ctx.set_fonts(fonts);
+}
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Appearance {
     pub zoom: u16,
